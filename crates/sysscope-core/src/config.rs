@@ -1,0 +1,256 @@
+//! Configuración TOML de SysScope.
+//!
+//! SysScope funciona sin configuración previa: si no existe archivo de
+//! configuración, crea uno con los valores por defecto en
+//! `~/.config/sysscope/config.toml`. Todos los campos son opcionales; los
+//! ausentes usan los valores por defecto.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::errors::Result;
+
+/// Configuración por defecto embebida (contenido de `config/default.toml`).
+///
+/// Se incrusta en tiempo de compilación para que el binario sea autónomo y
+/// pueda crear el archivo de configuración en el primer arranque.
+pub const DEFAULT_CONFIG_TOML: &str = include_str!("../../../config/default.toml");
+
+/// Configuración completa de SysScope.
+///
+/// `Default` se deriva: cada campo tiene su propio default manual. Se
+/// implementa a propósito **sin** volver a analizar `DEFAULT_CONFIG_TOML`,
+/// porque `#[serde(default)]` invoca `Default::default()` para rellenar los
+/// campos ausentes y parsear dentro de `default()` provocaría recursión
+/// infinita (stack overflow) con cualquier campo ausente.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub general: GeneralConfig,
+    pub collectors: CollectorsConfig,
+    pub ui: UiConfig,
+    pub logging: LoggingConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    /// Intervalo de refresco del dashboard, en milisegundos.
+    pub update_interval_ms: u64,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            update_interval_ms: 1000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CollectorsConfig {
+    pub cpu: CollectorTuning,
+    pub memory: CollectorTuning,
+    pub processes: CollectorTuning,
+    pub storage: CollectorTuning,
+    pub network: CollectorTuning,
+    pub gpu: CollectorTuning,
+}
+
+impl Default for CollectorsConfig {
+    fn default() -> Self {
+        Self {
+            cpu: CollectorTuning::default(),
+            memory: CollectorTuning::default(),
+            processes: CollectorTuning::default(),
+            storage: CollectorTuning {
+                enabled: true,
+                interval_ms: 15_000,
+            },
+            network: CollectorTuning::default(),
+            gpu: CollectorTuning::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CollectorTuning {
+    pub enabled: bool,
+    pub interval_ms: u64,
+}
+
+impl Default for CollectorTuning {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_ms: 1000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    /// Tema visual. Actualmente solo `"dark"`.
+    pub theme: String,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            theme: "dark".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoggingConfig {
+    /// Nivel de `tracing`: error, warn, info, debug o trace.
+    pub level: String,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            level: "info".to_string(),
+        }
+    }
+}
+
+impl Config {
+    /// Carga la configuración desde `path` o desde la ubicación por defecto.
+    ///
+    /// - Si `path` es `Some`, lee ese archivo (error si no existe o es inválido).
+    /// - Si `path` es `None`, usa `~/.config/sysscope/config.toml`. Si no existe,
+    ///   intenta crearlo con los valores por defecto y continúa con ellos.
+    pub fn load(path: Option<&Path>) -> Result<Config> {
+        match path {
+            Some(p) => {
+                let content = std::fs::read_to_string(p).map_err(|e| {
+                    anyhow::anyhow!("no se pudo leer la configuración '{}': {}", p.display(), e)
+                })?;
+                let config: Config = toml::from_str(&content).map_err(|e| {
+                    anyhow::anyhow!("configuración inválida '{}': {}", p.display(), e)
+                })?;
+                Ok(config)
+            }
+            None => {
+                let default_path = Self::default_config_path();
+                if default_path.exists() {
+                    let content = std::fs::read_to_string(&default_path).map_err(|e| {
+                        anyhow::anyhow!(
+                            "no se pudo leer la configuración '{}': {}",
+                            default_path.display(),
+                            e
+                        )
+                    })?;
+                    let config: Config = toml::from_str(&content).map_err(|e| {
+                        anyhow::anyhow!(
+                            "configuración inválida '{}': {}",
+                            default_path.display(),
+                            e
+                        )
+                    })?;
+                    Ok(config)
+                } else {
+                    // Primer arranque: intenta crear el archivo por defecto.
+                    // Si falla (p. ej. sistema de solo lectura), continúa con
+                    // los valores por defecto en memoria.
+                    let _ = Self::write_default_config(&default_path);
+                    Ok(Config::default())
+                }
+            }
+        }
+    }
+
+    /// Ruta del archivo de configuración por defecto.
+    pub fn default_config_path() -> PathBuf {
+        Self::config_dir().join("config.toml")
+    }
+
+    /// Directorio de configuración (`~/.config/sysscope`).
+    pub fn config_dir() -> PathBuf {
+        xdg_dir("XDG_CONFIG_HOME", ".config").join("sysscope")
+    }
+
+    /// Directorio de estado (`~/.local/state/sysscope`), para logs.
+    pub fn state_dir() -> PathBuf {
+        xdg_dir("XDG_STATE_HOME", ".local/state").join("sysscope")
+    }
+
+    /// Directorio de datos (`~/.local/share/sysscope`), para el historial.
+    pub fn data_dir() -> PathBuf {
+        xdg_dir("XDG_DATA_HOME", ".local/share").join("sysscope")
+    }
+
+    fn write_default_config(path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, DEFAULT_CONFIG_TOML)?;
+        Ok(())
+    }
+}
+
+/// Resuelve un directorio XDG: usa la variable de entorno si está definida y no
+/// vacía; si no, recurre a `$HOME/<fallback>`.
+fn xdg_dir(var: &str, fallback: &str) -> PathBuf {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            home.join(fallback)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_configuracion_embebida_parsea_sin_errores() {
+        let config: Config =
+            toml::from_str(DEFAULT_CONFIG_TOML).expect("la config embebida debe ser TOML válido");
+        assert_eq!(config.general.update_interval_ms, 1000);
+        assert_eq!(config.collectors.storage.interval_ms, 15_000);
+        assert_eq!(config.ui.theme, "dark");
+        assert_eq!(config.logging.level, "info");
+    }
+
+    #[test]
+    fn una_configuracion_parcial_se_completa_con_defaults() {
+        // Solo [general]: el resto de campos ausentes debe rellenarse con los
+        // defaults manuales (este test protege contra la recursión
+        // `Default::default()` ↔ `toml::from_str`).
+        let parcial = "[general]\nupdate_interval_ms = 500\n";
+        let config: Config = toml::from_str(parcial).expect("debe aceptar config parcial");
+        assert_eq!(config.general.update_interval_ms, 500);
+        assert_eq!(config.collectors.storage.interval_ms, 15_000);
+        assert!(config.collectors.cpu.enabled);
+        assert_eq!(config.ui.theme, "dark");
+        assert_eq!(config.logging.level, "info");
+    }
+
+    #[test]
+    fn una_configuracion_vacia_usa_todos_los_defaults() {
+        let config: Config = toml::from_str("").expect("TOML vacío debe ser válido");
+        let esperado = Config::default();
+        assert_eq!(
+            config.general.update_interval_ms,
+            esperado.general.update_interval_ms
+        );
+        assert_eq!(
+            config.collectors.storage.interval_ms,
+            esperado.collectors.storage.interval_ms
+        );
+        assert_eq!(config.ui.theme, esperado.ui.theme);
+        assert_eq!(config.logging.level, esperado.logging.level);
+    }
+}

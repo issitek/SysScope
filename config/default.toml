@@ -1,0 +1,44 @@
+# SysScope — configuración por defecto
+#
+# Este archivo se copia a ~/.config/sysscope/config.toml en el primer arranque
+# si no existe. Todos los campos son opcionales: los ausentes usan estos
+# valores. Edítalo libremente; SysScope tolera claves desconocidas.
+
+[general]
+# Intervalo de refresco del dashboard (ms). Independiente de los colectores.
+update_interval_ms = 1000
+
+# Ajustes por familia de recolector. Cada uno corre en su propia tarea
+# asíncrona con intervalo independiente del refresco visual.
+[collectors.cpu]
+enabled = true
+interval_ms = 1000
+
+[collectors.memory]
+enabled = true
+interval_ms = 1000
+
+[collectors.processes]
+enabled = true
+interval_ms = 1000
+
+[collectors.storage]
+enabled = true
+interval_ms = 15000
+
+[collectors.network]
+enabled = true
+interval_ms = 1000
+
+[collectors.gpu]
+enabled = true
+interval_ms = 1000
+
+[ui]
+# Tema visual. Actualmente solo "dark".
+theme = "dark"
+
+[logging]
+# Nivel de tracing: error, warn, info, debug, trace.
+# RUST_LOG tiene prioridad sobre este valor si está definido.
+level = "info"

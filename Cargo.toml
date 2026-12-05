@@ -1,0 +1,65 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["SysScope contributors"]
+
+[workspace.dependencies]
+# TUI / terminal
+ratatui = "0.29"
+crossterm = "0.28"
+# async runtime
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+# serialización / config
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+# CLI
+clap = { version = "4", features = ["derive"] }
+# errores / logging
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
+# tiempo
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# crates internos
+sysscope-core = { path = "crates/sysscope-core" }
+sysscope-collectors = { path = "crates/sysscope-collectors" }
+sysscope-ui = { path = "crates/sysscope-ui" }
+# sysscope-ai y sysscope-analytics se añadirán aquí cuando las Etapas 6 y 7
+# los conecten (son esqueletos del workspace en el Milestone 0.1).
+
+[package]
+name = "sysscope"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Monitor avanzado de infraestructura Linux ejecutado desde la terminal"
+
+[[bin]]
+name = "sysscope"
+path = "src/main.rs"
+
+[dependencies]
+sysscope-core.workspace = true
+sysscope-collectors.workspace = true
+sysscope-ui.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+crossterm.workspace = true
+ratatui.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

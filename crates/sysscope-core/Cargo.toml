@@ -1,0 +1,12 @@
+[package]
+name = "sysscope-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Modelos normalizados de métricas, eventos, estado y configuración de SysScope"
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+anyhow.workspace = true

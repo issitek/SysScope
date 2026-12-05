@@ -1,0 +1,65 @@
+//! Componentes visuales reutilizables y helpers de panel.
+
+pub mod cores_grid;
+pub mod gauge;
+pub mod placeholder;
+pub mod sparkline;
+
+use ratatui::layout::{Alignment, Rect};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Paragraph};
+use ratatui::Frame;
+
+use crate::themes::Theme;
+use sysscope_core::models::MetricStatus;
+
+pub use cores_grid::draw_cores_grid;
+pub use gauge::draw_gauge;
+pub use placeholder::render_placeholder;
+pub use sparkline::sparkline_string;
+
+/// Crea un panel con borde y título. Resalta el borde si tiene el foco.
+pub fn panel_block(title: &str, theme: &Theme, focused: bool) -> Block<'static> {
+    Block::bordered()
+        .title(format!(" {} ", title))
+        .border_style(theme.border_style(focused))
+}
+
+/// Dibuja un mensaje dentro del área de contenido de un panel, según el estado
+/// de la métrica. No hace nada si el estado es [`MetricStatus::Available`].
+pub fn render_status_message(frame: &mut Frame, area: Rect, status: &MetricStatus, theme: &Theme) {
+    let (text, color) = match status {
+        MetricStatus::Available => return,
+        MetricStatus::Unsupported => ("No disponible en esta versión.".to_string(), theme.dim),
+        MetricStatus::PermissionDenied => (
+            "Permiso denegado para leer esta métrica.".to_string(),
+            theme.warning,
+        ),
+        MetricStatus::TemporarilyUnavailable => {
+            ("Esperando datos del recolector…".to_string(), theme.dim)
+        }
+        MetricStatus::Error(msg) => (format!("Error de recolección: {msg}"), theme.critical),
+    };
+    let paragraph = Paragraph::new(Line::from(vec![Span::styled(
+        text,
+        Style::default().fg(color),
+    )]))
+    .alignment(Alignment::Center);
+    frame.render_widget(paragraph, area);
+}
+
+/// Formatea bytes en una forma legible (unidades binarias: KiB, MiB, GiB, TiB).
+pub fn fmt_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} {}", UNITS[0]);
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{:.1} {}", value, UNITS[unit])
+}

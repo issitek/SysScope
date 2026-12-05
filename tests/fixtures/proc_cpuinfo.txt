@@ -1,0 +1,63 @@
+processor	: 0
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 79
+physical id	: 0
+cpu cores	: 2
+cpu MHz		: 2300.000
+
+processor	: 1
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 79
+physical id	: 0
+cpu cores	: 2
+cpu MHz		: 2301.000
+
+processor	: 2
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 79
+physical id	: 0
+cpu cores	: 2
+cpu MHz		: 2299.000
+
+processor	: 3
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 79
+physical id	: 0
+cpu cores	: 2
+cpu MHz		: 2302.000
+
+processor	: 4
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 79
+physical id	: 1
+cpu cores	: 2
+cpu MHz		: 2298.000
+
+processor	: 5
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 79
+physical id	: 1
+cpu cores	: 2
+cpu MHz		: 2303.000
+
+processor	: 6
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 79
+physical id	: 1
+cpu cores	: 2
+cpu MHz		: 2297.000
+
+processor	: 7
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 79
+physical id	: 1
+cpu cores	: 2
+cpu MHz		: 2304.000
