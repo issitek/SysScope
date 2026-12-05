@@ -16,15 +16,16 @@ Rust y produce un único binario autónomo.
 
 ---
 
-## Estado actual — Milestone 0.4 (Etapa 4: Red)
+## Estado actual — Milestone 0.5 (Etapa 5: GPU)
 
-Este hito entrega la pantalla de **red con datos reales**: interfaces con
-tráfico de entrada/salida (rates por delta propio, totales, errores, estado
-del enlace y velocidad nominal vía `/proc/net/dev` + sysfs) y **conexiones
-TCP/UDP** leídas directamente de `/proc/net/{tcp,tcp6,udp,udp6}` con las
-direcciones decodificadas, estado TCP, colas del kernel y usuario propietario
-(resuelto con `/etc/passwd`). Sin dependencias nuevas: parsers propios puros y
-testeables con *fixtures* reales del kernel.
+Este hito entrega la pantalla de **GPU con datos reales**: NVIDIA vía NVML
+(`nvml-wrapper`, carga dinámica de `libnvidia-ml.so` —inicialización diferida:
+solo se paga su coste en máquinas con controlador NVIDIA—) y AMD/Intel vía
+DRM sysfs (`/sys/class/drm`: VRAM dedicada, utilización, temperatura y consumo
+desde hwmon, con nombres comerciales desde `pci.ids`). Las tarjetas DRM sin
+controlador de GPU conocido (captures USB, adaptadores remotos) se descartan, y
+un dispositivo NVIDIA no se duplica entre NVML y su fila DRM de respaldo. Los
+runtimes de IA y la asociación proceso↔GPU siguen en la Etapa 6.
 
 | Área | Estado |
 |------|--------|
@@ -40,9 +41,11 @@ testeables con *fixtures* reales del kernel.
 | Pantalla **Storage**: tabla de filesystems + analizador de directorios | ✅ Implementada |
 | Recolector de **red** real (`/proc/net/dev` + `/proc/net/{tcp,tcp6,udp,udp6}` + sysfs) | ✅ Datos reales |
 | Pantalla **Network**: interfaces con tráfico + conexiones TCP/UDP | ✅ Implementada |
+| Recolector de **GPU** real (NVML + DRM sysfs + hwmon + `pci.ids`) | ✅ Datos reales |
+| Pantalla **GPU & AI**: tabla de GPU con VRAM, uso, temperatura y consumo | ✅ Implementada |
 | Dashboard de 6 pantallas con navegación y foco | ✅ Implementado |
 | Ciclo de vida de terminal a prueba de fallos | ✅ Implementado |
-| GPU (Etapa 5) y cargas de IA (Etapa 6) | ⏳ Placeholder honesto |
+| Cargas de IA (Etapa 6) | ⏳ Placeholder honesto |
 | Alertas + historial SQLite (Etapa 7) | ⏳ Placeholder honesto |
 | Empaquetado y distribución (Etapa 8) | ⏳ Pendiente |
 
@@ -50,32 +53,35 @@ Las pantallas aún no conectadas muestran un marcador de posición que indica su
 etapa de implementación («En desarrollo — Etapa N»), en lugar de inventar
 métricas.
 
-### Rendimiento medido (banco de pruebas de la Etapa 4)
+### Rendimiento medido (banco de pruebas de la Etapa 5)
 
-Máquina Fedora 44, Xeon E5-2699 v3 (72 hilos), **2300+ procesos activos** y
-load average ~28 (escenario extremo, lejos del "reposo" que mide el objetivo):
+Máquina Fedora 44, Xeon E5-2699 v3 (72 hilos), **2300+ procesos activos**, load
+average 14–28 y **dos GPU reales** (Tesla P100 vía NVML con driver 580 + Radeon
+540 vía amdgpu) — escenario extremo, lejos del "reposo" que mide el objetivo:
 
 | Métrica | Valor | Objetivo v1.0 |
 |---------|-------|---------------|
-| RAM pico (VmHWM) | 18 MiB | < 40 MiB ✅ |
-| CPU en reposo (release) | ~11 % de 1 núcleo | < 1 % (ver nota) |
+| RAM pico (VmHWM), GPU activa | 42.7 MiB | < 40 MiB (ver nota NVML) |
+| RAM pico, `[collectors.gpu] enabled = false` | 18.9 MiB | < 40 MiB ✅ |
+| CPU en reposo (release) | ~12–13 % de 1 núcleo | < 1 % (ver nota) |
 
-La nota: en este banco el escaneo de 2300 procesos/segundo realiza ~7000
-lecturas de `/proc`, cuyo coste de *syscalls* medido en bruto (104 ms/escaneo)
-iguala al coste total del recolector — es el suelo del kernel bajo carga, no
-overhead de la aplicación. En una máquina típica (~300 procesos, en reposo) el
-mismo escaneo ronda el 0,3 % de un núcleo. La verificación formal de los
-objetivos se hará en la Etapa 8 en un banco controlado; el intervalo del
-recolector de procesos es configurable (`[collectors.processes] interval_ms`).
+La nota NVML: `Nvml::init()` mapea `libnvidia-ml`/`libcuda` y reserva su
+contexto interno —≈20 MiB de RSS medidos con driver 580, coste fijo de la
+biblioteca del controlador, ajeno a la aplicación. Por eso la inicialización es
+**diferida**: solo se contacta con NVML si `/proc/driver/nvidia/gpus` existe;
+en máquinas sin hardware NVIDIA no se paga ni un byte, y el objetivo de 40 MiB
+se cumple con holgura (el resto del recolector GPU añade ~1–2 MiB: tabla
+`pci.ids` parseada *en streaming* y filtrada a fabricantes de GPU). Con GPU
+presente, cada segundo son ~12 llamadas NVML + unas pocas docenas de lecturas
+sysfs: trabajo despreciable frente al suelo de *syscalls* del banco.
 
-El almacenamiento apenas añade coste: ~8 `statvfs` + una lectura de
-`/proc/diskstats` cada 15 s (despreciable). El analizador de directorios corre
-en `spawn_blocking` (no toca el bucle asíncrono ni congela la UI), con tope de
-50 000 archivos — en un *home* grande entrega una lista parcial honesta
-(marcada como truncada) en segundos. La red tampoco pesa: cada segundo se
-parsean `/proc/net/dev` y los cuatro archivos de conexiones (miles de sockets
-rondan las decenas de KB) — trabajo de CPU trivial frente al suelo de *syscalls*
-del banco.
+La nota del suelo de *syscalls*: en este banco el escaneo de 2300
+procesos/segundo realiza ~7000 lecturas de `/proc`, cuyo coste medido en bruto
+(104 ms/escaneo) iguala al coste total del recolector — es el suelo del kernel
+bajo carga, no overhead de la aplicación. En una máquina típica (~300
+procesos, en reposo) el mismo escaneo ronda el 0,3 % de un núcleo. La
+verificación formal de los objetivos se hará en la Etapa 8 en un banco
+controlado; los intervalos de los recolectores son configurables.
 
 ---
 
@@ -87,10 +93,12 @@ del banco.
 Dependencias de sistema: ninguna. La CPU, la memoria y la red se leen con
 lectores propios de `/proc` (incluido `/proc/net/*`, sin dependencias externas);
 los procesos y los discos usan `sysinfo` (features `system`, `user`, `disk` y
-`linux-tmpfs`) complementado con `/proc/PID/*` para tasas y contenedores. Los
-montajes de red (CIFS/NFS) se excluyen a propósito: un `statvfs` colgado en un
-servidor caído congelaría el dashboard. SQLite y las bibliotecas de GPU llegarán
-en sus etapas (7 y 5).
+`linux-tmpfs`) complementado con `/proc/PID/*` para tasas y contenedores; la
+GPU usa NVML (`nvml-wrapper`, que carga `libnvidia-ml.so` dinámicamente en
+tiempo de ejecución —sin drivers NVIDIA el binario funciona con normalidad—) y
+DRM sysfs. Los montajes de red (CIFS/NFS) se excluyen a propósito: un
+`statvfs` colgado en un servidor caído congelaría el dashboard. SQLite llegará
+en la Etapa 7.
 
 ---
 
@@ -110,7 +118,7 @@ El binario resultante es `target/release/sysscope` (o `target/debug/sysscope`).
 
 ```sh
 cargo build --workspace     # compila todas las crates del workspace
-cargo test  --workspace     # 69 tests: parsers de /proc + red + procesos + almacenamiento + analizador + config + UI
+cargo test  --workspace     # 83 tests: parsers de /proc + red + procesos + almacenamiento + GPU + analizador + config + UI
 cargo clippy --workspace --all-targets -- -D warnings   # lint estricto
 cargo fmt --all             # formato
 ```
@@ -188,7 +196,12 @@ fijo por relevancia: establecidas → escuchando → resto de TCP → UDP.
 3. **Storage** — tabla real de sistemas de archivos montados (montaje, tipo,
    usado/total, barra de uso coloreada, tendencia y crecimiento de la sesión) +
    analizador de directorios bajo demanda. *Datos reales en 0.3.*
-4. **GPU & AI** — GPUs (VRAM, temperatura, potencia) y runtimes de IA. *(Etapas 5–6)*
+4. **GPU & AI** — tabla real de GPU: nombre comercial (NVML o `pci.ids`),
+   fabricante, VRAM usada/total, utilización, temperatura y consumo, con
+   dirección PCI; los datos de NVIDIA salen de NVML (inicialización diferida)
+   y los de AMD/Intel de DRM sysfs + hwmon. El panel de runtimes de IA
+   (llama.cpp, Ollama, vLLM…) y la asociación proceso↔GPU llegan en 0.6.
+   *Datos reales de GPU en 0.5.*
 5. **Network** — interfaces reales con tráfico de entrada/salida por segundo,
    totales, estado del enlace y velocidad; tabla de conexiones TCP/UDP del
    kernel con direcciones decodificadas, estado, usuario y filtro vivo. La
@@ -228,6 +241,10 @@ interval_ms = 15000              # los escaneos de almacenamiento son más lento
 enabled = true
 interval_ms = 1000               # las tasas de red necesitan muestras cercanas
 
+[collectors.gpu]
+enabled = true
+interval_ms = 1000               # NVML/sysfs son baratos; VRAM y temperatura al segundo
+
 [storage]
 analyze_dir = "~"                # directorio del analizador (tecla 'a' en Storage)
 
@@ -255,8 +272,8 @@ sysscope/
 └── crates/
     ├── sysscope-core/         # modelos normalizados, eventos, estado, config
     ├── sysscope-collectors/   # recolectores: /proc + sysinfo (CPU, memoria,
-    │                          #   procesos, almacenamiento, red) + analizador
-    │                          #   de directorios + stubs
+    │                          #   procesos, almacenamiento, red) + GPU (NVML
+    │                          #   + DRM sysfs) + analizador de directorios
     ├── sysscope-ui/           # dashboard Ratatui: pantallas, componentes, temas
     ├── sysscope-ai/           # detección de cargas de IA (esqueleto, Etapa 6)
     └── sysscope-analytics/    # alertas y tendencias (esqueleto, Etapa 7)
@@ -289,15 +306,19 @@ usuario en un estado roto.
   contenedores y pseudo-FS filtrados), detección de crecimiento por montaje y
   analizador de directorios bajo demanda (acotado a 50 000 archivos, sin
   seguir enlaces simbólicos, en `spawn_blocking`).
-- ✅ **Etapa 4 — Red** *(v0.4, este hito)*: interfaces con tráfico de
+- ✅ **Etapa 4 — Red** *(v0.4)*: interfaces con tráfico de
   entrada/salida (`/proc/net/dev` + sysfs: estado, velocidad, errores y
   descartes) y conexiones TCP/UDP del kernel (`/proc/net/{tcp,tcp6,udp,udp6}`:
   direcciones decodificadas, estados, colas y usuario), con filtro vivo y
   orden por relevancia.
-- ⬜ **Etapa 5 — GPU**: NVIDIA vía NVML y AMD/Intel vía DRM (VRAM, temperatura,
-  potencia, procesos por GPU).
+- ✅ **Etapa 5 — GPU** *(v0.5, este hito)*: NVIDIA vía NVML
+  (`nvml-wrapper`, carga dinámica diferida) y AMD/Intel vía DRM sysfs (VRAM
+  dedicada, utilización, temperatura y consumo desde hwmon), con nombres
+  comerciales desde `pci.ids` (parseo en *streaming*, filtrado a fabricantes de
+  GPU) y fila de respaldo para NVIDIA sin NVML. La asociación proceso↔GPU pasa
+  a la Etapa 6 (junto con la detección de runtimes).
 - ⬜ **Etapa 6 — IA**: detección de runtimes (llama.cpp, Ollama, vLLM, Docker,
-  PyTorch, TensorRT) y asociación proceso↔GPU.
+  PyTorch, TensorRT) y asociación proceso↔GPU (procesos por dispositivo).
 - ⬜ **Etapa 7 — Alertas e historial**: motor de analítica (umbrales, histéresis)
   e historial persistente en SQLite con retención configurable.
 - ⬜ **Etapa 8 — Empaquetado**: distribución como binario único/paquetes y

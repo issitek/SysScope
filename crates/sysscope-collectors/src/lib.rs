@@ -82,11 +82,12 @@ pub fn spawn_collectors(
         ));
     }
     if config.collectors.gpu.enabled {
+        let mut collector = gpu::GpuCollector::new();
         handles.push(spawn_family(
             "gpu",
             config.collectors.gpu.interval_ms,
             tx.clone(),
-            || DataUpdate::Gpus(gpu::collect()),
+            move || DataUpdate::Gpus(collector.collect()),
         ));
     }
 

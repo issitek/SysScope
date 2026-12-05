@@ -12,7 +12,7 @@ use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 
 use crate::themes::Theme;
-use sysscope_core::models::MetricStatus;
+use sysscope_core::models::{GpuVendor, MetricStatus};
 
 pub use cores_grid::draw_cores_grid;
 pub use gauge::draw_gauge;
@@ -136,9 +136,27 @@ pub fn usage_bar(percent: f32, width: usize) -> String {
     bar
 }
 
+/// Etiqueta estable del fabricante de GPU para filas y desgloses.
+pub fn gpu_vendor_label(vendor: GpuVendor) -> &'static str {
+    match vendor {
+        GpuVendor::Nvidia => "NVIDIA",
+        GpuVendor::Amd => "AMD",
+        GpuVendor::Intel => "Intel",
+        GpuVendor::Unknown => "—",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_vendor_label_estable() {
+        assert_eq!(gpu_vendor_label(GpuVendor::Nvidia), "NVIDIA");
+        assert_eq!(gpu_vendor_label(GpuVendor::Amd), "AMD");
+        assert_eq!(gpu_vendor_label(GpuVendor::Intel), "Intel");
+        assert_eq!(gpu_vendor_label(GpuVendor::Unknown), "—");
+    }
 
     #[test]
     fn fit_ajusta_trunca_y_sanea() {

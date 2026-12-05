@@ -463,3 +463,52 @@ fn el_colector_de_red_reporta_interfaces_y_conexiones_reales() {
         .expect("lo sigue listado");
     assert!(lo2.rx_total >= lo.rx_total, "los contadores no disminuyen");
 }
+
+// ---------------------------------------------------------------------------
+// Etapa 5 — GPU: smoke del recolector (NVML + DRM sysfs) sobre la máquina.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn el_colector_de_gpu_enumera_dispositivos_sin_duplicados() {
+    use sysscope_collectors::gpu::GpuCollector;
+    use sysscope_core::models::GpuVendor;
+
+    let mut collector = GpuCollector::new();
+    let snap = collector.collect();
+    assert_eq!(snap.status, MetricStatus::Available);
+
+    // La coordinación NVML↔DRM no debe duplicar tarjetas: los IDs son únicos.
+    let mut ids: Vec<&str> = snap.devices.iter().map(|d| d.id.as_str()).collect();
+    ids.sort();
+    let n = ids.len();
+    ids.dedup();
+    assert_eq!(ids.len(), n, "dispositivos duplicados: {ids:?}");
+
+    for d in &snap.devices {
+        assert!(!d.id.is_empty(), "todo dispositivo tiene ID");
+        assert!(!d.name.is_empty(), "todo dispositivo tiene nombre");
+        // Valores plausibles cuando se exponen (honestos, nunca absurdos).
+        if let (Some(total), Some(used)) = (d.vram_total, d.vram_used) {
+            assert!(used <= total, "{}: usada > total", d.name);
+        }
+        if let Some(t) = d.temperature_c {
+            assert!((-50.0..150.0).contains(&t), "{}: temp = {t}", d.name);
+        }
+        if let Some(u) = d.utilization {
+            assert!((0.0..=100.0).contains(&u), "{}: util = {u}", d.name);
+        }
+        if d.vendor == GpuVendor::Nvidia {
+            if let Some(vram) = d.vram_total {
+                assert!(
+                    vram >= 1024 * 1024 * 1024,
+                    "{}: VRAM NVIDIA ridícula",
+                    d.name
+                );
+            }
+        }
+    }
+
+    // Segunda muestra: estable (NVML reutiliza el manejador; sin deriva).
+    let snap2 = collector.collect();
+    assert_eq!(snap2.devices.len(), snap.devices.len());
+}
