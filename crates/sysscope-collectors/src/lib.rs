@@ -5,9 +5,10 @@
 //! si el canal está lleno, la actualización se descarta (semántica *latest-wins*):
 //! la interfaz siempre prefiere el dato más reciente.
 //!
-//! En esta versión (Milestone 0.1) los recolectores de CPU y memoria son reales
-//! (lectores propios de `/proc`); el resto son marcadores de posición honestos
-//! que reportan [`MetricStatus::Unsupported`] hasta sus etapas correspondientes.
+//! En esta versión (Milestone 0.2) los recolectores de CPU, memoria y
+//! procesos son reales (lectores propios de `/proc` más `sysinfo` para los
+//! procesos); el resto son marcadores de posición honestos que reportan
+//! [`MetricStatus::Unsupported`] hasta sus etapas correspondientes.
 
 pub mod cpu;
 pub mod gpu;
@@ -54,11 +55,12 @@ pub fn spawn_collectors(
         ));
     }
     if config.collectors.processes.enabled {
+        let mut collector = process::ProcessCollector::new();
         handles.push(spawn_family(
             "processes",
             config.collectors.processes.interval_ms,
             tx.clone(),
-            || DataUpdate::Processes(process::collect()),
+            move || DataUpdate::Processes(collector.collect()),
         ));
     }
     if config.collectors.storage.enabled {

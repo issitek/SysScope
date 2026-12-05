@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 authors = ["SysScope contributors"]
@@ -26,6 +26,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 # tiempo
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# información de sistema y procesos (Etapa 2). Solo se activan las features
+# necesarias; "disk", "gpu", "network" y "component" se habilitarán en sus
+# etapas correspondientes (3, 5, 4 y 5 respectivamente).
+sysinfo = { version = "0.40", default-features = false, features = ["system", "user"] }
 # crates internos
 sysscope-core = { path = "crates/sysscope-core" }
 sysscope-collectors = { path = "crates/sysscope-collectors" }

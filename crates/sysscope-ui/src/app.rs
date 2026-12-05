@@ -7,7 +7,7 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use sysscope_core::events::Key;
-use sysscope_core::models::SystemSnapshot;
+use sysscope_core::models::{ProcessSort, SystemSnapshot};
 use sysscope_core::state::Screen;
 
 use crate::layout;
@@ -17,6 +17,12 @@ use crate::themes::{self, Theme};
 /// Tope de la serie de historial usada en las sparklines.
 const HISTORY_LEN: usize = 120;
 
+/// Salto de la selección de procesos con PageUp/PageDown.
+const PROCESS_PAGE: usize = 10;
+
+/// Longitud máxima del filtro de búsqueda de procesos.
+const FILTER_MAX_LEN: usize = 64;
+
 /// Estado de la interfaz: pantalla actual, panel con foco e historial visual.
 pub struct App {
     pub screen: Screen,
@@ -24,6 +30,17 @@ pub struct App {
     pub cpu_history: Vec<u64>,
     pub mem_history: Vec<u64>,
     pub theme: Theme,
+    /// Criterio de ordenación de la pantalla de procesos.
+    pub sort: ProcessSort,
+    /// `true` si la ordenación es descendente (▼) o ascendente (▲).
+    pub sort_desc: bool,
+    /// Texto del filtro de búsqueda de procesos (coincidencia viva).
+    pub filter: String,
+    /// `true` mientras el usuario escribe el filtro (modo entrada).
+    pub filter_active: bool,
+    /// Índice deseado de la fila seleccionada de procesos (se acota al
+    /// renderizar según la lista visible).
+    pub selected: usize,
 }
 
 impl App {
@@ -34,11 +51,21 @@ impl App {
             cpu_history: Vec::new(),
             mem_history: Vec::new(),
             theme: themes::theme_from_name(theme_name),
+            sort: ProcessSort::default(),
+            sort_desc: true,
+            filter: String::new(),
+            filter_active: false,
+            selected: 0,
         }
     }
 
     /// Procesa una tecla. Devuelve `false` si la aplicación debe salir.
     pub fn handle_key(&mut self, key: Key) -> bool {
+        // Modo de entrada de filtro: todas las teclas van al búfer de
+        // búsqueda, salvo Ctrl+C, que siempre sale de la aplicación.
+        if self.filter_active {
+            return self.handle_filter_key(key);
+        }
         if key.is_quit() {
             return false;
         }
@@ -46,6 +73,10 @@ impl App {
             if let Some(screen) = Screen::from_index(idx) {
                 self.screen = screen;
                 self.focused_panel = 0;
+                // Red de seguridad: cambiar de pantalla nunca deja una
+                // búsqueda a medias colgando (el modo filtro ya intercepta
+                // todas las teclas mientras está activo).
+                self.filter_active = false;
             }
             return true;
         }
@@ -61,6 +92,60 @@ impl App {
                 if n > 0 {
                     self.focused_panel = (self.focused_panel + n - 1) % n;
                 }
+            }
+            _ => {
+                if self.screen == Screen::Processes {
+                    self.handle_processes_key(key);
+                }
+            }
+        }
+        true
+    }
+
+    /// Teclas exclusivas de la pantalla de procesos: orden, búsqueda y
+    /// navegación de la selección.
+    fn handle_processes_key(&mut self, key: Key) {
+        match key {
+            Key::Char('/') => self.filter_active = true,
+            Key::Char('s') => {
+                self.sort = self.sort.next();
+                self.selected = 0;
+            }
+            Key::Char('S') => {
+                self.sort = self.sort.prev();
+                self.selected = 0;
+            }
+            Key::Char('r') => self.sort_desc = !self.sort_desc,
+            Key::Up => self.selected = self.selected.saturating_sub(1),
+            Key::Down => self.selected = self.selected.saturating_add(1),
+            Key::PageUp => self.selected = self.selected.saturating_sub(PROCESS_PAGE),
+            Key::PageDown => self.selected = self.selected.saturating_add(PROCESS_PAGE),
+            Key::Home => self.selected = 0,
+            // `usize::MAX` se acota al final de la lista al renderizar.
+            Key::End => self.selected = usize::MAX,
+            _ => {}
+        }
+    }
+
+    /// Teclas mientras se escribe el filtro. Devuelve `false` solo para
+    /// Ctrl+C (salida de emergencia, siempre disponible).
+    fn handle_filter_key(&mut self, key: Key) -> bool {
+        match key {
+            Key::Ctrl('c') => return false,
+            Key::Esc => {
+                // Esc limpia la búsqueda y sale del modo de entrada.
+                self.filter.clear();
+                self.filter_active = false;
+            }
+            Key::Enter => {
+                // Enter conserva el filtro aplicado y sale del modo de entrada.
+                self.filter_active = false;
+            }
+            Key::Backspace | Key::Ctrl('h') => {
+                self.filter.pop();
+            }
+            Key::Char(c) if !c.is_control() && self.filter.chars().count() < FILTER_MAX_LEN => {
+                self.filter.push(c);
             }
             _ => {}
         }
@@ -139,9 +224,21 @@ impl App {
 
     fn render_footer(&self, frame: &mut Frame, area: Rect) {
         let theme = &self.theme;
+        let help = match self.screen {
+            Screen::Processes if self.filter_active => {
+                format!(
+                    " /{}█  Enter aplica · Esc limpia · Ctrl+C sale ",
+                    self.filter
+                )
+            }
+            Screen::Processes => {
+                " s orden · r sentido · / buscar · ↑↓ navegar · q salir ".to_string()
+            }
+            _ => " 1-6 pantallas · Tab panel · q salir ".to_string(),
+        };
         frame.render_widget(
             Paragraph::new(Line::from(vec![Span::styled(
-                " 1-6 pantallas · Tab panel · q salir ",
+                help,
                 Style::default().fg(theme.dim),
             )])),
             area,
@@ -154,4 +251,102 @@ fn push_sample(buf: &mut Vec<u64>, value: u64) {
         buf.remove(0);
     }
     buf.push(value);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app_en_procesos() -> App {
+        let mut app = App::new("dark");
+        app.screen = Screen::Processes;
+        app
+    }
+
+    #[test]
+    fn en_el_filtro_las_letras_escriben_y_q_no_sale() {
+        let mut app = app_en_procesos();
+        assert!(app.handle_key(Key::Char('/')));
+        assert!(app.filter_active);
+        // 'q' y los dígitos van al búfer, no ejecutan su acción global.
+        assert!(app.handle_key(Key::Char('q')));
+        assert!(app.handle_key(Key::Char('2')));
+        assert_eq!(app.filter, "q2");
+        assert_eq!(app.screen, Screen::Processes);
+        // Backspace borra el último carácter.
+        assert!(app.handle_key(Key::Backspace));
+        assert_eq!(app.filter, "q");
+        // Enter aplica el filtro y sale del modo de entrada.
+        assert!(app.handle_key(Key::Enter));
+        assert!(!app.filter_active);
+        assert_eq!(app.filter, "q");
+    }
+
+    #[test]
+    fn esc_limpia_el_filtro_y_ctrl_c_siempre_sale() {
+        let mut app = app_en_procesos();
+        app.handle_key(Key::Char('/'));
+        app.handle_key(Key::Char('x'));
+        assert!(app.handle_key(Key::Esc));
+        assert!(!app.filter_active);
+        assert!(app.filter.is_empty());
+
+        let mut app2 = app_en_procesos();
+        app2.handle_key(Key::Char('/'));
+        assert!(!app2.handle_key(Key::Ctrl('c')), "Ctrl+C debe salir");
+    }
+
+    #[test]
+    fn el_filtro_absorbe_teclas_y_sobrevive_al_cambiar_de_pantalla() {
+        let mut app = app_en_procesos();
+        // Con el filtro activo, los dígitos se escriben: no cambian de pantalla.
+        app.handle_key(Key::Char('/'));
+        app.handle_key(Key::Char('s'));
+        assert!(app.handle_key(Key::Char('1')));
+        assert_eq!(app.filter, "s1");
+        assert_eq!(app.screen, Screen::Processes);
+        // Enter conserva el filtro aplicado.
+        assert!(app.handle_key(Key::Enter));
+        assert!(!app.filter_active);
+        assert_eq!(app.filter, "s1");
+        // Esc limpia el filtro…
+        app.handle_key(Key::Char('/'));
+        assert!(app.handle_key(Key::Esc));
+        assert!(app.filter.is_empty());
+        // …y fuera del modo de entrada '1' sí cambia de pantalla.
+        assert!(app.handle_key(Key::Char('1')));
+        assert_eq!(app.screen, Screen::Overview);
+    }
+
+    #[test]
+    fn orden_y_direccion_ciclan_en_procesos() {
+        let mut app = app_en_procesos();
+        assert_eq!(app.sort, ProcessSort::Cpu);
+        assert!(app.sort_desc);
+        app.handle_key(Key::Char('s'));
+        assert_eq!(app.sort, ProcessSort::Mem);
+        app.handle_key(Key::Char('r'));
+        assert!(!app.sort_desc);
+        app.handle_key(Key::Char('S'));
+        assert_eq!(app.sort, ProcessSort::Cpu);
+        // Fuera de la pantalla de procesos estas teclas no hacen nada.
+        app.screen = Screen::Overview;
+        app.handle_key(Key::Char('s'));
+        assert_eq!(app.sort, ProcessSort::Cpu);
+    }
+
+    #[test]
+    fn navegacion_de_seleccion_satura_y_no_panica() {
+        let mut app = app_en_procesos();
+        for _ in 0..3 {
+            app.handle_key(Key::Up);
+        }
+        assert_eq!(app.selected, 0); // saturating_sub: no desborda
+        app.handle_key(Key::PageDown);
+        assert_eq!(app.selected, PROCESS_PAGE);
+        app.handle_key(Key::Home);
+        assert_eq!(app.selected, 0);
+        app.handle_key(Key::End);
+        assert_eq!(app.selected, usize::MAX);
+    }
 }

@@ -63,3 +63,27 @@ pub fn fmt_bytes(bytes: u64) -> String {
     }
     format!("{:.1} {}", value, UNITS[unit])
 }
+
+/// Formatea bytes de forma compacta para tablas (1.2G, 340M, 512K, 999B).
+pub fn fmt_bytes_compact(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
+    if bytes < 1024 {
+        return format!("{bytes}B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{:.1}{}", value, UNITS[unit])
+}
+
+/// Formatea una tasa de bytes por segundo de forma compacta (1.2M/s).
+/// Las tasas menores de 1 B/s se muestran como `0`.
+pub fn fmt_rate(bytes_per_sec: f64) -> String {
+    if bytes_per_sec < 1.0 {
+        return "0".to_string();
+    }
+    format!("{}/s", fmt_bytes_compact(bytes_per_sec as u64))
+}

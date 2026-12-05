@@ -1,18 +1,29 @@
-//! Tests de los parsers de `/proc` usando fixtures reales (Milestone 0.1).
+//! Tests de los parsers de `/proc` usando fixtures reales (Milestones 0.1 y 0.2).
 //!
 //! Los fixtures viven en `tests/fixtures/` y reproducen el formato exacto de
-//! `/proc/stat`, `/proc/meminfo`, `/proc/loadavg` y `/proc/cpuinfo`.
+//! `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`, `/proc/cpuinfo`,
+//! `/proc/PID/cgroup` y `/etc/passwd`.
+
+use std::time::Duration;
 
 use sysscope_collectors::cpu::procfs::{
     average_frequency, parse_cpuinfo, parse_loadavg, parse_stat,
 };
 use sysscope_collectors::memory::procfs::parse_meminfo;
+use sysscope_collectors::process::procfs::{
+    cpu_percent_between, detect_container, rate_per_sec, UidTable,
+};
 use sysscope_core::models::{CpuTimes, MetricStatus};
 
 const PROC_STAT: &str = include_str!("../fixtures/proc_stat.txt");
 const PROC_MEMINFO: &str = include_str!("../fixtures/proc_meminfo.txt");
 const PROC_LOADAVG: &str = include_str!("../fixtures/proc_loadavg.txt");
 const PROC_CPUINFO: &str = include_str!("../fixtures/proc_cpuinfo.txt");
+const PROC_CGROUP_DOCKER: &str = include_str!("../fixtures/proc_cgroup_docker.txt");
+const PROC_CGROUP_DOCKER_SCOPE: &str = include_str!("../fixtures/proc_cgroup_docker_scope.txt");
+const PROC_CGROUP_K8S: &str = include_str!("../fixtures/proc_cgroup_k8s.txt");
+const PROC_CGROUP_HOST: &str = include_str!("../fixtures/proc_cgroup_host.txt");
+const PROC_PASSWD: &str = include_str!("../fixtures/proc_passwd.txt");
 
 const KB: u64 = 1024;
 
@@ -165,4 +176,114 @@ fn parse_cpuinfo_sin_datos_de_topologia() {
     // Sin `physical id`/`cpu cores` no se deducen núcleos físicos.
     assert_eq!(info.physical_cores, None);
     assert_eq!(info.frequencies_mhz.len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Etapa 2 — procesos: detección de contenedores, tasas y tabla de usuarios.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn detect_container_docker_v1_y_v2() {
+    // Driver `cgroupfs` (cgroup v1 y v2): ruta /docker/<id>.
+    assert_eq!(
+        detect_container(PROC_CGROUP_DOCKER).as_deref(),
+        Some("docker:9f3a2b1c4d5e")
+    );
+    // Driver `systemd`: docker-<id>.scope dentro de system.slice.
+    assert_eq!(
+        detect_container(PROC_CGROUP_DOCKER_SCOPE).as_deref(),
+        Some("docker:9f3a2b1c4d5e")
+    );
+}
+
+#[test]
+fn detect_container_kubernetes() {
+    // kubepods con runtime cri-containerd: gana el marcador más específico.
+    assert_eq!(
+        detect_container(PROC_CGROUP_K8S).as_deref(),
+        Some("cri-containerd:9f3a2b1c4d5e")
+    );
+}
+
+#[test]
+fn detect_container_podman_libpod() {
+    let content = "0::/machine.slice/libpod-9f3a2b1c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8.scope\n";
+    assert_eq!(
+        detect_container(content).as_deref(),
+        Some("libpod:9f3a2b1c4d5e")
+    );
+}
+
+#[test]
+fn detect_container_procesos_de_anfitrion() {
+    // Sesión de escritorio normal: no es un contenedor.
+    assert_eq!(detect_container(PROC_CGROUP_HOST), None);
+    // Cgroup raíz.
+    assert_eq!(detect_container("0::/\n"), None);
+    // Contenido vacío.
+    assert_eq!(detect_container(""), None);
+}
+
+#[test]
+fn cpu_percent_between_es_tasa_por_nucleo() {
+    let one_sec = Duration::from_secs(1);
+    // 1000 ms de CPU en 1000 ms de parede = un núcleo completo = 100 %.
+    let pct = cpu_percent_between(1_000, 2_000, one_sec);
+    assert!((pct - 100.0).abs() < 0.01, "esperado 100.0, obtenido {pct}");
+    // 1000 ms de CPU en 500 ms de parede = 2 hilos ocupados = 200 % (modo Irix).
+    let pct2 = cpu_percent_between(1_000, 2_000, Duration::from_millis(500));
+    assert!(
+        (pct2 - 200.0).abs() < 0.01,
+        "esperado 200.0, obtenido {pct2}"
+    );
+    // Sin tiempo transcurrido (primera muestra): 0, sin división por cero.
+    assert_eq!(cpu_percent_between(1_000, 2_000, Duration::ZERO), 0.0);
+    // Contador que "retrocede" (pid reutilizado): saturado a 0.
+    assert_eq!(cpu_percent_between(2_000, 1_000, one_sec), 0.0);
+}
+
+#[test]
+fn rate_per_sec_calcula_bytes_por_segundo() {
+    let rate = rate_per_sec(2_048, Duration::from_secs(2));
+    assert!(
+        (rate - 1_024.0).abs() < 0.01,
+        "esperado 1024.0, obtenido {rate}"
+    );
+    // Sin tiempo transcurrido: 0.
+    assert_eq!(rate_per_sec(2_048, Duration::ZERO), 0.0);
+}
+
+#[test]
+fn uid_table_resuelve_nombres_y_hace_fallback() {
+    let table = UidTable::parse(PROC_PASSWD);
+    assert_eq!(table.lookup(0), "root");
+    assert_eq!(table.lookup(1000), "ancko");
+    // UID desconocido: fallback al número (mejor que "-").
+    assert_eq!(table.lookup(99_999), "99999");
+    // Líneas malformadas se ignoran sin romperse.
+    let roto = UidTable::parse(
+        "linea-sola\nmalformada:x\nuid-invalido:no-es-numero:x\nok:x:42:42::/:/bin/sh\n",
+    );
+    assert_eq!(roto.lookup(42), "ok");
+    assert_eq!(roto.lookup(7), "7");
+}
+
+#[test]
+fn el_colector_de_procesos_lista_pid_1_con_datos_reales() {
+    // Test de humo end-to-end del recolector sobre el /proc de esta máquina.
+    let mut collector = sysscope_collectors::process::ProcessCollector::new();
+    let snapshot = collector.collect();
+    assert_eq!(snapshot.status, MetricStatus::Available);
+    assert!(
+        snapshot.processes.iter().any(|p| p.pid == 1),
+        "el PID 1 debe estar siempre"
+    );
+    // El propio binario de test es un proceso visible.
+    assert!(
+        snapshot
+            .processes
+            .iter()
+            .any(|p| p.pid == std::process::id()),
+        "el proceso actual debe estar en la lista"
+    );
 }

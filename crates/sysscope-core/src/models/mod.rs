@@ -20,7 +20,9 @@ pub use disk::{DiskSnapshot, FileSystemSnapshot};
 pub use gpu::{GpuDeviceSnapshot, GpuSnapshot, GpuVendor};
 pub use memory::MemorySnapshot;
 pub use network::{InterfaceSnapshot, NetworkSnapshot};
-pub use process::{ProcessInfo, ProcessSnapshot};
+pub use process::{ProcessInfo, ProcessSnapshot, ProcessSort};
+
+use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
@@ -54,7 +56,15 @@ impl MetricStatus {
 /// [`MetricStatus`] y sus elementos, de modo que la disponibilidad se preserva
 /// por familia (no por elemento), alineándose con el principio de que "cada
 /// métrica tiene un estado de disponibilidad".
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// La familia de procesos viaja en un [`Rc`]: el bucle principal compone un
+/// snapshot nuevo en cada tick y copiar el listado completo (miles de procesos
+/// con varias cadenas cada uno) sería innecesario; el recolector produce un
+/// `ProcessSnapshot` nuevo por actualización y el estado lo comparte sin clonar.
+/// Por eso [`SystemSnapshot`] no deriva `Serialize`/`Deserialize` (los
+/// snapshots individuales sí; la persistencia de la Etapa 7 usará su propio
+/// modelo de filas).
+#[derive(Debug, Clone)]
 pub struct SystemSnapshot {
     /// Marca de tiempo Unix en milisegundos.
     pub timestamp: u64,
@@ -63,6 +73,6 @@ pub struct SystemSnapshot {
     pub disks: DiskSnapshot,
     pub network: NetworkSnapshot,
     pub gpus: GpuSnapshot,
-    pub processes: ProcessSnapshot,
+    pub processes: Rc<ProcessSnapshot>,
     pub alerts: Vec<Alert>,
 }

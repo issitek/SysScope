@@ -34,6 +34,7 @@ pub fn map_key(event: KeyEvent) -> Option<Key> {
         KeyCode::PageUp => Key::PageUp,
         KeyCode::PageDown => Key::PageDown,
         KeyCode::Delete => Key::Delete,
+        KeyCode::Backspace => Key::Backspace,
         _ => Key::Other,
     };
     Some(key)

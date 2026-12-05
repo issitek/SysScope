@@ -21,6 +21,8 @@ pub struct Theme {
     pub warning: Color,
     /// Rojo para uso crítico.
     pub critical: Color,
+    /// Fondo de la fila seleccionada (lista de procesos).
+    pub selection: Color,
 }
 
 /// Tema oscuro (el único en el Milestone 0.1).
@@ -33,6 +35,7 @@ pub const DARK: Theme = Theme {
     ok: Color::Green,
     warning: Color::Yellow,
     critical: Color::Red,
+    selection: Color::DarkGray,
 };
 
 /// Devuelve el tema por nombre. Actualmente solo existe `"dark"`; cualquier

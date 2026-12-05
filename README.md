@@ -16,10 +16,11 @@ Rust y produce un único binario autónomo.
 
 ---
 
-## Estado actual — Milestone 0.1 (Etapa 1: SysScope Core)
+## Estado actual — Milestone 0.2 (Etapa 2: Procesos)
 
-Este hito entrega el esqueleto completo y funcional de la aplicación, con datos
-**reales** de CPU y memoria:
+Este hito entrega la pantalla de **procesos con datos reales**: lista completa
+vía `sysinfo` + `/proc/PID/*`, con tasas de CPU y E/S por proceso, detección de
+contenedores y una tabla interactiva (orden, búsqueda viva, navegación):
 
 | Área | Estado |
 |------|--------|
@@ -29,9 +30,10 @@ Este hito entrega el esqueleto completo y funcional de la aplicación, con datos
 | Sistema de eventos (canal acotado, *latest-wins*) | ✅ Implementado |
 | Recolector de **CPU** real (`/proc/stat`, `/proc/loadavg`, `/proc/cpuinfo`) | ✅ Datos reales |
 | Recolector de **memoria** real (`/proc/meminfo`) | ✅ Datos reales |
+| Recolector de **procesos** real (`sysinfo` + `/proc/PID/{stat,io,cgroup}`) | ✅ Datos reales |
+| Pantalla **Processes**: tabla ordenable, filtro vivo, detalle | ✅ Implementada |
 | Dashboard de 6 pantallas con navegación y foco | ✅ Implementado |
 | Ciclo de vida de terminal a prueba de fallos | ✅ Implementado |
-| Procesos (Etapa 2) | ⏳ Placeholder honesto |
 | Almacenamiento (Etapa 3) | ⏳ Placeholder honesto |
 | Red (Etapa 4) | ⏳ Placeholder honesto |
 | GPU (Etapa 5) y cargas de IA (Etapa 6) | ⏳ Placeholder honesto |
@@ -42,6 +44,24 @@ Las pantallas aún no conectadas muestran un marcador de posición que indica su
 etapa de implementación («En desarrollo — Etapa N»), en lugar de inventar
 métricas.
 
+### Rendimiento medido (banco de pruebas de la Etapa 2)
+
+Máquina Fedora 44, Xeon E5-2699 v3 (72 hilos), **2300+ procesos activos** y
+load average ~28 (escenario extremo, lejos del "reposo" que mide el objetivo):
+
+| Métrica | Valor | Objetivo v1.0 |
+|---------|-------|---------------|
+| RAM pico (VmHWM) | 17 MiB | < 40 MiB ✅ |
+| CPU en reposo (release) | ~10 % de 1 núcleo | < 1 % (ver nota) |
+
+La nota: en este banco el escaneo de 2300 procesos/segundo realiza ~7000
+lecturas de `/proc`, cuyo coste de *syscalls* medido en bruto (104 ms/escaneo)
+iguala al coste total del recolector — es el suelo del kernel bajo carga, no
+overhead de la aplicación. En una máquina típica (~300 procesos, en reposo) el
+mismo escaneo ronda el 0,3 % de un núcleo. La verificación formal de los
+objetivos se hará en la Etapa 8 en un banco controlado; el intervalo del
+recolector de procesos es configurable (`[collectors.processes] interval_ms`).
+
 ---
 
 ## Requisitos
@@ -49,8 +69,10 @@ métricas.
 - **Linux** (los recolectores leen `/proc` y, en etapas posteriores, `/sys`).
 - **Rust** (edición 2021). El repositorio incluye `rust-toolchain.toml`.
 
-No se necesita `sysinfo`, SQLite ni ninguna biblioteca de GPU en esta etapa:
-los lectores de CPU y memoria son propios sobre `/proc`.
+Dependencias de sistema: ninguna. La CPU y la memoria se leen con lectores
+propios de `/proc`; los procesos usan `sysinfo` (solo las features `system` y
+`user`) complementado con `/proc/PID/*` para tasas y contenedores. SQLite y
+las bibliotecas de GPU llegarán en sus etapas (7 y 5).
 
 ---
 
@@ -70,15 +92,16 @@ El binario resultante es `target/release/sysscope` (o `target/debug/sysscope`).
 
 ```sh
 cargo build --workspace     # compila todas las crates del workspace
-cargo test  --workspace     # 15 tests: parsers de /proc + smoke + config
+cargo test  --workspace     # 36 tests: parsers de /proc + procesos + smoke + config + UI
 cargo clippy --workspace --all-targets -- -D warnings   # lint estricto
 cargo fmt --all             # formato
 ```
 
 Los tests incluyen *fixtures* reales de `/proc/stat`, `/proc/meminfo`,
-`/proc/loadavg` y `/proc/cpuinfo` (ver `tests/fixtures/`) que validan los
-parsers de forma determinista, incluida la deducción de topología con
-hyper-threading.
+`/proc/loadavg`, `/proc/cpuinfo`, `/proc/PID/cgroup` y `/etc/passwd` (ver
+`tests/fixtures/`) que validan los parsers de forma determinista, incluida la
+deducción de topología con hyper-threading y la detección de contenedores
+(Docker, Podman, Kubernetes).
 
 ---
 
@@ -104,11 +127,24 @@ sysscope --version                       # versión
 | `Tab` / `Shift+Tab` | Mover el foco entre paneles |
 | `q` / `Q` / `Ctrl+C` | Salir |
 
+Solo en la pantalla **Processes**:
+
+| Tecla | Acción |
+|-------|--------|
+| `s` / `S` | Cambiar el criterio de orden (CPU → RAM → IO → PID → NAME) |
+| `r` | Invertir el sentido (▼ descendente / ▲ ascendente) |
+| `/` | Buscar: el filtro se aplica en vivo sobre nombre, usuario, PID o cmdline |
+| `Enter` / `Esc` | Aceptar / limpiar la búsqueda |
+| `↑` `↓` `RePág` `AvPág` `Inicio` `Fin` | Navegar por la lista |
+
 ### Pantallas
 
 1. **Overview** — resumen de CPU (uso global, rejilla por núcleo, frecuencia,
    load average) y memoria (RAM, swap, caché). *Datos reales en 0.1.*
-2. **Processes** — procesos ordenables por CPU/RAM/IO. *(Etapa 2)*
+2. **Processes** — tabla real de procesos: PID, usuario, %CPU (modo Irix:
+   100 % = 1 núcleo), RAM, tasas de E/S de disco, estado y cmdline; orden,
+   búsqueda y línea de detalle con el contenedor del proceso. *Datos reales en
+   0.2.*
 3. **Storage** — sistemas de archivos y analizador de crecimiento. *(Etapa 3)*
 4. **GPU & AI** — GPUs (VRAM, temperatura, potencia) y runtimes de IA. *(Etapas 5–6)*
 5. **Network** — interfaces, tráfico y conexiones. *(Etapa 4)*
@@ -165,7 +201,7 @@ sysscope/
 ├── tests/                    # fixtures de /proc + tests de parsers e integración
 └── crates/
     ├── sysscope-core/         # modelos normalizados, eventos, estado, config
-    ├── sysscope-collectors/   # recolectores de /proc (CPU, memoria) + stubs
+    ├── sysscope-collectors/   # recolectores: /proc + sysinfo (CPU, memoria, procesos) + stubs
     ├── sysscope-ui/           # dashboard Ratatui: pantallas, componentes, temas
     ├── sysscope-ai/           # detección de cargas de IA (esqueleto, Etapa 6)
     └── sysscope-analytics/    # alertas y tendencias (esqueleto, Etapa 7)
@@ -176,7 +212,8 @@ asíncrona (Tokio) con intervalo independiente del refresco visual. Producen
 `snapshots` que se envían por un **canal acotado**; si el canal se llena, la
 actualización se descarta (*latest-wins*) para no acumular eventos ni congelar
 la UI. El bucle principal consume ticks, teclado y datos, compone un
-`SystemSnapshot` y renderiza.
+`SystemSnapshot` y renderiza. El listado de procesos viaja en un `Rc` para que
+componer el snapshot en cada tick no copie miles de entradas.
 
 **Ciclo de vida de la terminal:** se activa el modo crudo y la pantalla
 alternativa al iniciar, y se restauran de forma garantizada al salir —incluido
@@ -187,9 +224,10 @@ usuario en un estado roto.
 
 ## Hoja de ruta
 
-- ✅ **Etapa 1 — SysScope Core** *(este hito, v0.1)*: workspace, CLI, config,
-  eventos, CPU/RAM reales, dashboard de 6 pantallas y ciclo de vida seguro.
-- ⬜ **Etapa 2 — Procesos**: lista real de procesos (`sysinfo` + `/proc/PID/*`),
+- ✅ **Etapa 1 — SysScope Core** *(v0.1)*: workspace, CLI, config, eventos,
+  CPU/RAM reales, dashboard de 6 pantallas y ciclo de vida seguro.
+- ✅ **Etapa 2 — Procesos** *(v0.2, este hito)*: lista real de procesos
+  (`sysinfo` + `/proc/PID/*`), tasas de CPU y E/S, detección de contenedores,
   orden y filtros por CPU, RAM e IO.
 - ⬜ **Etapa 3 — Almacenamiento**: sistemas de archivos (`statfs`) y analizador
   de directorios con detección de crecimiento.

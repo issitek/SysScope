@@ -1,5 +1,7 @@
 //! Estado compartido de la aplicación y modelo de navegación por pantallas.
 
+use std::rc::Rc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::events::DataUpdate;
@@ -79,7 +81,8 @@ impl Screen {
 pub struct SharedState {
     pub cpu: Option<CpuSnapshot>,
     pub memory: Option<MemorySnapshot>,
-    pub processes: Option<ProcessSnapshot>,
+    /// El listado de procesos se comparte por referencia (ver [`SystemSnapshot`]).
+    pub processes: Option<Rc<ProcessSnapshot>>,
     pub disks: Option<DiskSnapshot>,
     pub network: Option<NetworkSnapshot>,
     pub gpus: Option<GpuSnapshot>,
@@ -91,7 +94,7 @@ impl SharedState {
         match update {
             DataUpdate::Cpu(s) => self.cpu = Some(s),
             DataUpdate::Memory(s) => self.memory = Some(s),
-            DataUpdate::Processes(s) => self.processes = Some(s),
+            DataUpdate::Processes(s) => self.processes = Some(Rc::new(s)),
             DataUpdate::Disks(s) => self.disks = Some(s),
             DataUpdate::Network(s) => self.network = Some(s),
             DataUpdate::Gpus(s) => self.gpus = Some(s),
@@ -126,7 +129,9 @@ impl SharedState {
                 .clone()
                 .unwrap_or_else(|| GpuSnapshot::unavailable(MetricStatus::TemporarilyUnavailable)),
             processes: self.processes.clone().unwrap_or_else(|| {
-                ProcessSnapshot::unavailable(MetricStatus::TemporarilyUnavailable)
+                Rc::new(ProcessSnapshot::unavailable(
+                    MetricStatus::TemporarilyUnavailable,
+                ))
             }),
             alerts: Vec::new(),
         }

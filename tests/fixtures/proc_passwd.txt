@@ -1,0 +1,4 @@
+root:x:0:0:root:/root:/bin/bash
+bin:x:1:1:bin:/bin:/usr/sbin/nologin
+daemon:x:2:2:daemon:/usr/sbin:/usr/sbin/nologin
+ancko:x:1000:1000:Ancko,,,:/home/ancko:/bin/bash

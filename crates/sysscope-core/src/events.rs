@@ -33,6 +33,7 @@ pub enum Key {
     PageUp,
     PageDown,
     Delete,
+    Backspace,
     Other,
 }
 

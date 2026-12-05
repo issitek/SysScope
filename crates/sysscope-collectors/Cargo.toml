@@ -11,3 +11,4 @@ sysscope-core.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+sysinfo.workspace = true
