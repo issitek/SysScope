@@ -16,11 +16,13 @@ Rust y produce un único binario autónomo.
 
 ---
 
-## Estado actual — Milestone 0.2 (Etapa 2: Procesos)
+## Estado actual — Milestone 0.3 (Etapa 3: Almacenamiento)
 
-Este hito entrega la pantalla de **procesos con datos reales**: lista completa
-vía `sysinfo` + `/proc/PID/*`, con tasas de CPU y E/S por proceso, detección de
-contenedores y una tabla interactiva (orden, búsqueda viva, navegación):
+Este hito entrega la pantalla de **almacenamiento con datos reales**: sistemas
+de archivos montados vía `statvfs` (el equivalente POSIX de `statfs`) +
+`/proc/diskstats`, con filtrado de overlays de contenedores y pseudo-FS,
+detección de crecimiento por montaje y un **analizador de directorios** bajo
+demanda (tecla `a`) acotado y sin seguir enlaces simbólicos:
 
 | Área | Estado |
 |------|--------|
@@ -32,9 +34,10 @@ contenedores y una tabla interactiva (orden, búsqueda viva, navegación):
 | Recolector de **memoria** real (`/proc/meminfo`) | ✅ Datos reales |
 | Recolector de **procesos** real (`sysinfo` + `/proc/PID/{stat,io,cgroup}`) | ✅ Datos reales |
 | Pantalla **Processes**: tabla ordenable, filtro vivo, detalle | ✅ Implementada |
+| Recolector de **almacenamiento** real (`statvfs` + `/proc/diskstats`) | ✅ Datos reales |
+| Pantalla **Storage**: tabla de filesystems + analizador de directorios | ✅ Implementada |
 | Dashboard de 6 pantallas con navegación y foco | ✅ Implementado |
 | Ciclo de vida de terminal a prueba de fallos | ✅ Implementado |
-| Almacenamiento (Etapa 3) | ⏳ Placeholder honesto |
 | Red (Etapa 4) | ⏳ Placeholder honesto |
 | GPU (Etapa 5) y cargas de IA (Etapa 6) | ⏳ Placeholder honesto |
 | Alertas + historial SQLite (Etapa 7) | ⏳ Placeholder honesto |
@@ -44,14 +47,14 @@ Las pantallas aún no conectadas muestran un marcador de posición que indica su
 etapa de implementación («En desarrollo — Etapa N»), en lugar de inventar
 métricas.
 
-### Rendimiento medido (banco de pruebas de la Etapa 2)
+### Rendimiento medido (banco de pruebas de la Etapa 3)
 
 Máquina Fedora 44, Xeon E5-2699 v3 (72 hilos), **2300+ procesos activos** y
 load average ~28 (escenario extremo, lejos del "reposo" que mide el objetivo):
 
 | Métrica | Valor | Objetivo v1.0 |
 |---------|-------|---------------|
-| RAM pico (VmHWM) | 17 MiB | < 40 MiB ✅ |
+| RAM pico (VmHWM) | 18 MiB | < 40 MiB ✅ |
 | CPU en reposo (release) | ~10 % de 1 núcleo | < 1 % (ver nota) |
 
 La nota: en este banco el escaneo de 2300 procesos/segundo realiza ~7000
@@ -62,6 +65,12 @@ mismo escaneo ronda el 0,3 % de un núcleo. La verificación formal de los
 objetivos se hará en la Etapa 8 en un banco controlado; el intervalo del
 recolector de procesos es configurable (`[collectors.processes] interval_ms`).
 
+El almacenamiento apenas añade coste: ~8 `statvfs` + una lectura de
+`/proc/diskstats` cada 15 s (despreciable). El analizador de directorios corre
+en `spawn_blocking` (no toca el bucle asíncrono ni congela la UI), con tope de
+50 000 archivos — en un *home* grande entrega una lista parcial honesta
+(marcada como truncada) en segundos.
+
 ---
 
 ## Requisitos
@@ -70,8 +79,10 @@ recolector de procesos es configurable (`[collectors.processes] interval_ms`).
 - **Rust** (edición 2021). El repositorio incluye `rust-toolchain.toml`.
 
 Dependencias de sistema: ninguna. La CPU y la memoria se leen con lectores
-propios de `/proc`; los procesos usan `sysinfo` (solo las features `system` y
-`user`) complementado con `/proc/PID/*` para tasas y contenedores. SQLite y
+propios de `/proc`; los procesos y los discos usan `sysinfo` (features
+`system`, `user`, `disk` y `linux-tmpfs`) complementado con `/proc/PID/*` para
+tasas y contenedores. Los montajes de red (CIFS/NFS) se excluyen a propósito:
+un `statvfs` colgado en un servidor caído congelaría el dashboard. SQLite y
 las bibliotecas de GPU llegarán en sus etapas (7 y 5).
 
 ---
@@ -92,7 +103,7 @@ El binario resultante es `target/release/sysscope` (o `target/debug/sysscope`).
 
 ```sh
 cargo build --workspace     # compila todas las crates del workspace
-cargo test  --workspace     # 36 tests: parsers de /proc + procesos + smoke + config + UI
+cargo test  --workspace     # 50 tests: parsers de /proc + procesos + almacenamiento + analizador + config + UI
 cargo clippy --workspace --all-targets -- -D warnings   # lint estricto
 cargo fmt --all             # formato
 ```
@@ -101,7 +112,9 @@ Los tests incluyen *fixtures* reales de `/proc/stat`, `/proc/meminfo`,
 `/proc/loadavg`, `/proc/cpuinfo`, `/proc/PID/cgroup` y `/etc/passwd` (ver
 `tests/fixtures/`) que validan los parsers de forma determinista, incluida la
 deducción de topología con hyper-threading y la detección de contenedores
-(Docker, Podman, Kubernetes).
+(Docker, Podman, Kubernetes). El analizador de directorios se prueba con
+árboles temporales construidos en el propio test (tamaños conocidos, tope de
+truncado, enlaces simbólicos en bucle y raíces inexistentes).
 
 ---
 
@@ -137,6 +150,12 @@ Solo en la pantalla **Processes**:
 | `Enter` / `Esc` | Aceptar / limpiar la búsqueda |
 | `↑` `↓` `RePág` `AvPág` `Inicio` `Fin` | Navegar por la lista |
 
+Solo en la pantalla **Storage**:
+
+| Tecla | Acción |
+|-------|--------|
+| `a` | Analizar el directorio configurado (`[storage] analyze_dir`): totales, recuentos y mayores archivos |
+
 ### Pantallas
 
 1. **Overview** — resumen de CPU (uso global, rejilla por núcleo, frecuencia,
@@ -145,7 +164,9 @@ Solo en la pantalla **Processes**:
    100 % = 1 núcleo), RAM, tasas de E/S de disco, estado y cmdline; orden,
    búsqueda y línea de detalle con el contenedor del proceso. *Datos reales en
    0.2.*
-3. **Storage** — sistemas de archivos y analizador de crecimiento. *(Etapa 3)*
+3. **Storage** — tabla real de sistemas de archivos montados (montaje, tipo,
+   usado/total, barra de uso coloreada, tendencia y crecimiento de la sesión) +
+   analizador de directorios bajo demanda. *Datos reales en 0.3.*
 4. **GPU & AI** — GPUs (VRAM, temperatura, potencia) y runtimes de IA. *(Etapas 5–6)*
 5. **Network** — interfaces, tráfico y conexiones. *(Etapa 4)*
 6. **Alerts & History** — bandeja de alertas, tendencias e historial. *(Etapa 7)*
@@ -178,6 +199,9 @@ interval_ms = 1000
 enabled = true
 interval_ms = 15000              # los escaneos de almacenamiento son más lentos
 
+[storage]
+analyze_dir = "~"                # directorio del analizador (tecla 'a' en Storage)
+
 [ui]
 theme = "dark"
 
@@ -201,7 +225,9 @@ sysscope/
 ├── tests/                    # fixtures de /proc + tests de parsers e integración
 └── crates/
     ├── sysscope-core/         # modelos normalizados, eventos, estado, config
-    ├── sysscope-collectors/   # recolectores: /proc + sysinfo (CPU, memoria, procesos) + stubs
+    ├── sysscope-collectors/   # recolectores: /proc + sysinfo (CPU, memoria,
+    │                          #   procesos, almacenamiento) + analizador de
+    │                          #   directorios + stubs
     ├── sysscope-ui/           # dashboard Ratatui: pantallas, componentes, temas
     ├── sysscope-ai/           # detección de cargas de IA (esqueleto, Etapa 6)
     └── sysscope-analytics/    # alertas y tendencias (esqueleto, Etapa 7)
@@ -226,11 +252,14 @@ usuario en un estado roto.
 
 - ✅ **Etapa 1 — SysScope Core** *(v0.1)*: workspace, CLI, config, eventos,
   CPU/RAM reales, dashboard de 6 pantallas y ciclo de vida seguro.
-- ✅ **Etapa 2 — Procesos** *(v0.2, este hito)*: lista real de procesos
+- ✅ **Etapa 2 — Procesos** *(v0.2)*: lista real de procesos
   (`sysinfo` + `/proc/PID/*`), tasas de CPU y E/S, detección de contenedores,
   orden y filtros por CPU, RAM e IO.
-- ⬜ **Etapa 3 — Almacenamiento**: sistemas de archivos (`statfs`) y analizador
-  de directorios con detección de crecimiento.
+- ✅ **Etapa 3 — Almacenamiento** *(v0.3, este hito)*: sistemas de archivos
+  montados (`statvfs` + `/proc/diskstats`, tmpfs incluidas, overlays de
+  contenedores y pseudo-FS filtrados), detección de crecimiento por montaje y
+  analizador de directorios bajo demanda (acotado a 50 000 archivos, sin
+  seguir enlaces simbólicos, en `spawn_blocking`).
 - ⬜ **Etapa 4 — Red**: interfaces, tráfico de entrada/salida y conexiones
   TCP/UDP.
 - ⬜ **Etapa 5 — GPU**: NVIDIA vía NVML y AMD/Intel vía DRM (VRAM, temperatura,

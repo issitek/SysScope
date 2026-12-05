@@ -1,5 +1,7 @@
 //! Estado de la aplicación: navegación, foco de paneles e historial visual.
 
+use std::collections::HashMap;
+
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -7,7 +9,7 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use sysscope_core::events::Key;
-use sysscope_core::models::{ProcessSort, SystemSnapshot};
+use sysscope_core::models::{DiskSnapshot, ProcessSort, SystemSnapshot};
 use sysscope_core::state::Screen;
 
 use crate::layout;
@@ -41,6 +43,16 @@ pub struct App {
     /// Índice deseado de la fila seleccionada de procesos (se acota al
     /// renderizar según la lista visible).
     pub selected: usize,
+    /// Historial de porcentaje usado por punto de montaje (sparklines de la
+    /// pantalla Storage; se acota a `HISTORY_LEN` muestras por montaje).
+    pub disk_history: HashMap<String, Vec<u64>>,
+    /// `true` cuando el usuario pidió (con `a`) un análisis de directorios y
+    /// el bucle principal aún no lo ha recogido.
+    pub analysis_requested: bool,
+    /// `true` mientras hay un análisis de directorios en curso.
+    pub analysis_busy: bool,
+    /// Directorio configurable del analizador (lo fija `main` al arrancar).
+    pub analyze_dir: String,
 }
 
 impl App {
@@ -56,6 +68,10 @@ impl App {
             filter: String::new(),
             filter_active: false,
             selected: 0,
+            disk_history: HashMap::new(),
+            analysis_requested: false,
+            analysis_busy: false,
+            analyze_dir: String::new(),
         }
     }
 
@@ -96,10 +112,28 @@ impl App {
             _ => {
                 if self.screen == Screen::Processes {
                     self.handle_processes_key(key);
+                } else if self.screen == Screen::Storage {
+                    self.handle_storage_key(key);
                 }
             }
         }
         true
+    }
+
+    /// Teclas exclusivas de la pantalla de almacenamiento: `a` lanza el
+    /// análisis bajo demanda del directorio configurado (se ignora si ya hay
+    /// uno en curso: el escaneo no se puede cancelar y está acotado).
+    fn handle_storage_key(&mut self, key: Key) {
+        let analyze = matches!(key, Key::Char('a') | Key::Char('A'));
+        if analyze && !self.analysis_busy {
+            self.analysis_requested = true;
+        }
+    }
+
+    /// Recoge (y limpia) la petición de análisis pendiente. El bucle principal
+    /// la consulta tras procesar cada tecla para lanzar el escaneo.
+    pub fn take_analysis_request(&mut self) -> bool {
+        std::mem::take(&mut self.analysis_requested)
     }
 
     /// Teclas exclusivas de la pantalla de procesos: orden, búsqueda y
@@ -156,6 +190,7 @@ impl App {
     fn panel_count(&self) -> usize {
         match self.screen {
             Screen::Overview => 2,
+            Screen::Storage => 2,
             _ => 1,
         }
     }
@@ -170,6 +205,26 @@ impl App {
                 &mut self.mem_history,
                 snapshot.memory.usage_percent() as u64,
             );
+        }
+        self.push_disk_history(&snapshot.disks);
+    }
+
+    /// Registra el porcentaje usado de cada filesystem (sparkline de tendencia
+    /// por montaje). Los montajes que desaparecen se olvidan para no crecer
+    /// sin límite.
+    pub fn push_disk_history(&mut self, disks: &DiskSnapshot) {
+        if !disks.status.is_available() {
+            return;
+        }
+        let live: std::collections::HashSet<&str> = disks
+            .filesystems
+            .iter()
+            .map(|f| f.mount_point.as_str())
+            .collect();
+        self.disk_history.retain(|m, _| live.contains(m.as_str()));
+        for fs in &disks.filesystems {
+            let buf = self.disk_history.entry(fs.mount_point.clone()).or_default();
+            push_sample(buf, fs.usage_percent as u64);
         }
     }
 
@@ -234,6 +289,10 @@ impl App {
             Screen::Processes => {
                 " s orden · r sentido · / buscar · ↑↓ navegar · q salir ".to_string()
             }
+            Screen::Storage if self.analysis_busy => {
+                " analizando directorio… · 1-6 pantallas · q salir ".to_string()
+            }
+            Screen::Storage => " a analizar · 1-6 pantallas · Tab panel · q salir ".to_string(),
             _ => " 1-6 pantallas · Tab panel · q salir ".to_string(),
         };
         frame.render_widget(
@@ -348,5 +407,90 @@ mod tests {
         assert_eq!(app.selected, 0);
         app.handle_key(Key::End);
         assert_eq!(app.selected, usize::MAX);
+    }
+
+    fn app_en_storage() -> App {
+        let mut app = App::new("dark");
+        app.screen = Screen::Storage;
+        app
+    }
+
+    #[test]
+    fn la_tecla_a_pide_un_analisis_y_estar_ocupado_lo_bloquea() {
+        let mut app = app_en_storage();
+        assert!(app.handle_key(Key::Char('a')));
+        assert!(app.analysis_requested);
+        // La petición se recoge una sola vez.
+        assert!(app.take_analysis_request());
+        assert!(!app.take_analysis_request());
+        // Con un análisis en curso, 'a' se ignora.
+        app.analysis_busy = true;
+        app.handle_key(Key::Char('A'));
+        assert!(!app.analysis_requested);
+        // Fuera de la pantalla Storage la tecla no hace nada.
+        app.analysis_busy = false;
+        app.screen = Screen::Overview;
+        app.handle_key(Key::Char('a'));
+        assert!(!app.analysis_requested);
+    }
+
+    fn fs_snap(mount: &str, percent: f32) -> sysscope_core::models::FileSystemSnapshot {
+        sysscope_core::models::FileSystemSnapshot {
+            mount_point: mount.to_string(),
+            device: format!("/dev/test-{mount}"),
+            fs_type: "ext4".to_string(),
+            total: 1000,
+            used: (percent as u64) * 10,
+            available: 1000u64.saturating_sub((percent as u64) * 10),
+            usage_percent: percent,
+            growth_percent: 0.0,
+            read_bytes: None,
+            write_bytes: None,
+        }
+    }
+
+    fn disks_snap(mounts: &[(&str, f32)]) -> DiskSnapshot {
+        DiskSnapshot {
+            status: sysscope_core::models::MetricStatus::Available,
+            filesystems: mounts.iter().map(|(m, p)| fs_snap(m, *p)).collect(),
+        }
+    }
+
+    #[test]
+    fn el_historial_de_discos_se_acota_y_olvida_montajes() {
+        let mut app = App::new("dark");
+        // Primera y segunda muestra: una entrada por montaje.
+        app.push_disk_history(&disks_snap(&[("/", 36.0), ("/home", 36.0)]));
+        app.push_disk_history(&disks_snap(&[("/", 37.0), ("/home", 36.0)]));
+        assert_eq!(app.disk_history["/"], vec![36, 37]);
+        assert_eq!(app.disk_history["/home"], vec![36, 36]);
+        // Un montaje desmontado desaparece del historial.
+        app.push_disk_history(&disks_snap(&[("/", 38.0)]));
+        assert!(!app.disk_history.contains_key("/home"));
+        assert_eq!(app.disk_history["/"], vec![36, 37, 38]);
+        // Tope de historial: se descarta la muestra más antigua.
+        for i in 0..(HISTORY_LEN + 5) {
+            app.push_disk_history(&disks_snap(&[("/", i as f32)]));
+        }
+        assert_eq!(app.disk_history["/"].len(), HISTORY_LEN);
+        assert_eq!(app.disk_history["/"][0], 5);
+        // Snapshots no disponibles no tocan el historial.
+        let no_data = DiskSnapshot {
+            status: sysscope_core::models::MetricStatus::TemporarilyUnavailable,
+            filesystems: vec![],
+        };
+        let before = app.disk_history["/"].clone();
+        app.push_disk_history(&no_data);
+        assert_eq!(app.disk_history["/"], before);
+    }
+
+    #[test]
+    fn la_pantalla_storage_tiene_dos_paneles_enfocables() {
+        let mut app = app_en_storage();
+        assert_eq!(app.panel_count(), 2);
+        app.handle_key(Key::Tab);
+        assert_eq!(app.focused_panel, 1);
+        app.handle_key(Key::Tab);
+        assert_eq!(app.focused_panel, 0);
     }
 }

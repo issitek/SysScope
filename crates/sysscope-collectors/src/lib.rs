@@ -64,11 +64,12 @@ pub fn spawn_collectors(
         ));
     }
     if config.collectors.storage.enabled {
+        let mut collector = storage::StorageCollector::new();
         handles.push(spawn_family(
             "storage",
             config.collectors.storage.interval_ms,
             tx.clone(),
-            || DataUpdate::Disks(storage::collect()),
+            move || DataUpdate::Disks(collector.collect()),
         ));
     }
     if config.collectors.network.enabled {

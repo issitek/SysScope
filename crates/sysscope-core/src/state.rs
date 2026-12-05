@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::events::DataUpdate;
 use crate::models::{
-    CpuSnapshot, DiskSnapshot, GpuSnapshot, MemorySnapshot, MetricStatus, NetworkSnapshot,
-    ProcessSnapshot, SystemSnapshot,
+    CpuSnapshot, DirectoryAnalysis, DiskSnapshot, GpuSnapshot, MemorySnapshot, MetricStatus,
+    NetworkSnapshot, ProcessSnapshot, SystemSnapshot,
 };
 
 /// Las seis pantallas principales de SysScope.
@@ -86,6 +86,8 @@ pub struct SharedState {
     pub disks: Option<DiskSnapshot>,
     pub network: Option<NetworkSnapshot>,
     pub gpus: Option<GpuSnapshot>,
+    /// Último análisis de directorios bajo demanda (Etapa 3), si hubo uno.
+    pub analysis: Option<DirectoryAnalysis>,
 }
 
 impl SharedState {
@@ -98,6 +100,7 @@ impl SharedState {
             DataUpdate::Disks(s) => self.disks = Some(s),
             DataUpdate::Network(s) => self.network = Some(s),
             DataUpdate::Gpus(s) => self.gpus = Some(s),
+            DataUpdate::Analysis(s) => self.analysis = Some(s),
         }
     }
 
@@ -134,6 +137,7 @@ impl SharedState {
                 ))
             }),
             alerts: Vec::new(),
+            analysis: self.analysis.clone(),
         }
     }
 }

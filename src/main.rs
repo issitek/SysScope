@@ -19,8 +19,8 @@ use crossterm::terminal::{
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
-use sysscope_core::config::Config;
-use sysscope_core::events::AppEvent;
+use sysscope_core::config::{expand_tilde, Config};
+use sysscope_core::events::{AppEvent, DataUpdate};
 use sysscope_core::models::SystemSnapshot;
 use sysscope_core::state::SharedState;
 use sysscope_ui::app::App;
@@ -160,6 +160,15 @@ async fn event_loop(
 
     let mut state = SharedState::default();
     let mut app = App::new(&config.ui.theme);
+    // Directorio del analizador bajo demanda (tecla `a` en Storage): se resuelve
+    // una vez al arrancar. Si la configuración viene vacía, se usa `~`.
+    let configured = if config.storage.analyze_dir.trim().is_empty() {
+        "~"
+    } else {
+        config.storage.analyze_dir.as_str()
+    };
+    let analyze_dir = expand_tilde(configured);
+    app.analyze_dir = analyze_dir.display().to_string();
     let mut tick = tokio::time::interval(Duration::from_millis(
         config.general.update_interval_ms.max(50),
     ));
@@ -178,12 +187,38 @@ async fn event_loop(
             ev = rx.recv() => {
                 match ev {
                     Some(AppEvent::Data(update)) => {
+                        // El resultado del analizador libera el indicador de
+                        // "ocupado" (antes de aplicarlo al estado).
+                        if matches!(update, DataUpdate::Analysis(_)) {
+                            app.analysis_busy = false;
+                        }
                         state.apply(update);
                         render_once(terminal, &app, &state.build_snapshot())?;
                     }
                     Some(AppEvent::Key(key)) => {
                         if !app.handle_key(key) {
                             break; // tecla de salida
+                        }
+                        // Petición de análisis de directorios (tecla `a` en
+                        // Storage): escaneo pesado fuera del runtime asíncrono.
+                        if app.take_analysis_request() {
+                            app.analysis_busy = true;
+                            let dir = analyze_dir.clone();
+                            let tx_scan = tx.clone();
+                            tokio::task::spawn_blocking(move || {
+                                let report =
+                                    sysscope_collectors::storage::analyzer::analyze(&dir);
+                                // `blocking_send` es válido dentro de
+                                // `spawn_blocking` y garantiza la entrega: si
+                                // se descartara, el indicador de "ocupado" no
+                                // se liberaría nunca. Si el canal está cerrado
+                                // la aplicación se está apagando: no hay nada
+                                // que hacer.
+                                let _ =
+                                    tx_scan.blocking_send(AppEvent::Data(DataUpdate::Analysis(
+                                        report,
+                                    )));
+                            });
                         }
                         render_once(terminal, &app, &state.build_snapshot())?;
                     }

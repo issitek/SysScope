@@ -16,7 +16,7 @@ mod process;
 
 pub use alert::{Alert, AlertSeverity, AlertState};
 pub use cpu::{CoreUsage, CpuSnapshot, CpuTimes};
-pub use disk::{DiskSnapshot, FileSystemSnapshot};
+pub use disk::{DirectoryAnalysis, DirectoryEntryInfo, DiskSnapshot, FileSystemSnapshot};
 pub use gpu::{GpuDeviceSnapshot, GpuSnapshot, GpuVendor};
 pub use memory::MemorySnapshot;
 pub use network::{InterfaceSnapshot, NetworkSnapshot};
@@ -75,4 +75,6 @@ pub struct SystemSnapshot {
     pub gpus: GpuSnapshot,
     pub processes: Rc<ProcessSnapshot>,
     pub alerts: Vec<Alert>,
+    /// Último análisis de directorios bajo demanda (Etapa 3), si se lanzó uno.
+    pub analysis: Option<DirectoryAnalysis>,
 }

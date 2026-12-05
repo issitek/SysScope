@@ -29,6 +29,7 @@ pub const DEFAULT_CONFIG_TOML: &str = include_str!("../../../config/default.toml
 pub struct Config {
     pub general: GeneralConfig,
     pub collectors: CollectorsConfig,
+    pub storage: StorageConfig,
     pub ui: UiConfig,
     pub logging: LoggingConfig,
 }
@@ -89,6 +90,38 @@ impl Default for CollectorTuning {
             interval_ms: 1000,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StorageConfig {
+    /// Directorio que analiza la tecla `a` en la pantalla Storage.
+    /// Se expande `~` al directorio home del usuario.
+    pub analyze_dir: String,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            analyze_dir: "~".to_string(),
+        }
+    }
+}
+
+/// Expande un `~` inicial al directorio home (`$HOME`, o `.` si no está
+/// definido). El resto de rutas se devuelven tal cual.
+pub fn expand_tilde(path: &str) -> PathBuf {
+    if path == "~" {
+        return std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(path)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -220,6 +253,7 @@ mod tests {
             toml::from_str(DEFAULT_CONFIG_TOML).expect("la config embebida debe ser TOML válido");
         assert_eq!(config.general.update_interval_ms, 1000);
         assert_eq!(config.collectors.storage.interval_ms, 15_000);
+        assert_eq!(config.storage.analyze_dir, "~");
         assert_eq!(config.ui.theme, "dark");
         assert_eq!(config.logging.level, "info");
     }
@@ -234,8 +268,22 @@ mod tests {
         assert_eq!(config.general.update_interval_ms, 500);
         assert_eq!(config.collectors.storage.interval_ms, 15_000);
         assert!(config.collectors.cpu.enabled);
+        assert_eq!(config.storage.analyze_dir, "~");
         assert_eq!(config.ui.theme, "dark");
         assert_eq!(config.logging.level, "info");
+    }
+
+    #[test]
+    fn expand_tilde_resuelve_home_y_deja_rutas_absolutas() {
+        // Rutas absolutas y relativas: sin cambios.
+        assert_eq!(expand_tilde("/var/log"), PathBuf::from("/var/log"));
+        assert_eq!(expand_tilde("relativa/dir"), PathBuf::from("relativa/dir"));
+        // `~` y `~/x` dependen de $HOME (definido en el entorno de test).
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if let Some(home) = home {
+            assert_eq!(expand_tilde("~"), home);
+            assert_eq!(expand_tilde("~/datos"), home.join("datos"));
+        }
     }
 
     #[test]

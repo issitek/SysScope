@@ -26,6 +26,11 @@ interval_ms = 1000
 enabled = true
 interval_ms = 15000
 
+[storage]
+# Directorio que analiza la tecla 'a' en la pantalla Storage (escaneo bajo
+# demanda, acotado y sin seguir enlaces simbólicos). Se expande "~".
+analyze_dir = "~"
+
 [collectors.network]
 enabled = true
 interval_ms = 1000

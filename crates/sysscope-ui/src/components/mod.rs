@@ -87,3 +87,16 @@ pub fn fmt_rate(bytes_per_sec: f64) -> String {
     }
     format!("{}/s", fmt_bytes_compact(bytes_per_sec as u64))
 }
+
+/// Barra de uso de caracteres (`█` lleno, `░` vacío) para porcentajes 0–100.
+///
+/// `width` es el ancho total en caracteres; se redondea al porcentaje real.
+pub fn usage_bar(percent: f32, width: usize) -> String {
+    let clamped = percent.clamp(0.0, 100.0);
+    let filled = ((clamped / 100.0) * width as f32).round() as usize;
+    let mut bar = String::with_capacity(width);
+    for i in 0..width {
+        bar.push(if i < filled { '█' } else { '░' });
+    }
+    bar
+}
