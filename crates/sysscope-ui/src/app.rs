@@ -19,10 +19,10 @@ use crate::themes::{self, Theme};
 /// Tope de la serie de historial usada en las sparklines.
 const HISTORY_LEN: usize = 120;
 
-/// Salto de la selección de procesos con PageUp/PageDown.
-const PROCESS_PAGE: usize = 10;
+/// Salto de la selección de listas con PageUp/PageDown (procesos y conexiones).
+const PAGE_STEP: usize = 10;
 
-/// Longitud máxima del filtro de búsqueda de procesos.
+/// Longitud máxima del filtro de búsqueda (procesos y conexiones).
 const FILTER_MAX_LEN: usize = 64;
 
 /// Estado de la interfaz: pantalla actual, panel con foco e historial visual.
@@ -114,6 +114,8 @@ impl App {
                     self.handle_processes_key(key);
                 } else if self.screen == Screen::Storage {
                     self.handle_storage_key(key);
+                } else if self.screen == Screen::Network {
+                    self.handle_network_key(key);
                 }
             }
         }
@@ -152,8 +154,24 @@ impl App {
             Key::Char('r') => self.sort_desc = !self.sort_desc,
             Key::Up => self.selected = self.selected.saturating_sub(1),
             Key::Down => self.selected = self.selected.saturating_add(1),
-            Key::PageUp => self.selected = self.selected.saturating_sub(PROCESS_PAGE),
-            Key::PageDown => self.selected = self.selected.saturating_add(PROCESS_PAGE),
+            Key::PageUp => self.selected = self.selected.saturating_sub(PAGE_STEP),
+            Key::PageDown => self.selected = self.selected.saturating_add(PAGE_STEP),
+            Key::Home => self.selected = 0,
+            // `usize::MAX` se acota al final de la lista al renderizar.
+            Key::End => self.selected = usize::MAX,
+            _ => {}
+        }
+    }
+
+    /// Teclas exclusivas de la pantalla de red: búsqueda (mismo búfer que
+    /// procesos) y navegación de la selección de conexiones.
+    fn handle_network_key(&mut self, key: Key) {
+        match key {
+            Key::Char('/') => self.filter_active = true,
+            Key::Up => self.selected = self.selected.saturating_sub(1),
+            Key::Down => self.selected = self.selected.saturating_add(1),
+            Key::PageUp => self.selected = self.selected.saturating_sub(PAGE_STEP),
+            Key::PageDown => self.selected = self.selected.saturating_add(PAGE_STEP),
             Key::Home => self.selected = 0,
             // `usize::MAX` se acota al final de la lista al renderizar.
             Key::End => self.selected = usize::MAX,
@@ -191,6 +209,7 @@ impl App {
         match self.screen {
             Screen::Overview => 2,
             Screen::Storage => 2,
+            Screen::Network => 2,
             _ => 1,
         }
     }
@@ -280,7 +299,7 @@ impl App {
     fn render_footer(&self, frame: &mut Frame, area: Rect) {
         let theme = &self.theme;
         let help = match self.screen {
-            Screen::Processes if self.filter_active => {
+            Screen::Processes | Screen::Network if self.filter_active => {
                 format!(
                     " /{}█  Enter aplica · Esc limpia · Ctrl+C sale ",
                     self.filter
@@ -293,6 +312,9 @@ impl App {
                 " analizando directorio… · 1-6 pantallas · q salir ".to_string()
             }
             Screen::Storage => " a analizar · 1-6 pantallas · Tab panel · q salir ".to_string(),
+            Screen::Network => {
+                " / buscar · ↑↓ navegar · Tab panel · 1-6 pantallas · q salir ".to_string()
+            }
             _ => " 1-6 pantallas · Tab panel · q salir ".to_string(),
         };
         frame.render_widget(
@@ -402,7 +424,7 @@ mod tests {
         }
         assert_eq!(app.selected, 0); // saturating_sub: no desborda
         app.handle_key(Key::PageDown);
-        assert_eq!(app.selected, PROCESS_PAGE);
+        assert_eq!(app.selected, PAGE_STEP);
         app.handle_key(Key::Home);
         assert_eq!(app.selected, 0);
         app.handle_key(Key::End);
@@ -487,6 +509,45 @@ mod tests {
     #[test]
     fn la_pantalla_storage_tiene_dos_paneles_enfocables() {
         let mut app = app_en_storage();
+        assert_eq!(app.panel_count(), 2);
+        app.handle_key(Key::Tab);
+        assert_eq!(app.focused_panel, 1);
+        app.handle_key(Key::Tab);
+        assert_eq!(app.focused_panel, 0);
+    }
+
+    fn app_en_network() -> App {
+        let mut app = App::new("dark");
+        app.screen = Screen::Network;
+        app
+    }
+
+    #[test]
+    fn las_teclas_de_red_filtran_y_navegan() {
+        let mut app = app_en_network();
+        // '/' activa el modo filtro y las teclas van al búfer compartido.
+        app.handle_key(Key::Char('/'));
+        assert!(app.filter_active);
+        app.handle_key(Key::Char('l'));
+        app.handle_key(Key::Char('s'));
+        assert_eq!(app.filter, "ls");
+        app.handle_key(Key::Enter);
+        assert!(!app.filter_active);
+        assert_eq!(app.filter, "ls");
+        // La navegación mueve la selección igual que en procesos.
+        app.handle_key(Key::Down);
+        app.handle_key(Key::PageDown);
+        assert_eq!(app.selected, 1 + PAGE_STEP);
+        app.handle_key(Key::Home);
+        assert_eq!(app.selected, 0);
+        // Teclas de otras pantallas no interfieren.
+        app.handle_key(Key::Char('a'));
+        assert!(!app.analysis_requested);
+    }
+
+    #[test]
+    fn la_pantalla_network_tiene_dos_paneles_enfocables() {
+        let mut app = app_en_network();
         assert_eq!(app.panel_count(), 2);
         app.handle_key(Key::Tab);
         assert_eq!(app.focused_panel, 1);

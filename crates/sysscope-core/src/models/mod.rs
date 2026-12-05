@@ -19,7 +19,7 @@ pub use cpu::{CoreUsage, CpuSnapshot, CpuTimes};
 pub use disk::{DirectoryAnalysis, DirectoryEntryInfo, DiskSnapshot, FileSystemSnapshot};
 pub use gpu::{GpuDeviceSnapshot, GpuSnapshot, GpuVendor};
 pub use memory::MemorySnapshot;
-pub use network::{InterfaceSnapshot, NetworkSnapshot};
+pub use network::{ConnectionInfo, InterfaceSnapshot, IpFamily, NetProto, NetworkSnapshot};
 pub use process::{ProcessInfo, ProcessSnapshot, ProcessSort};
 
 use std::rc::Rc;

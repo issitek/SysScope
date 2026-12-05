@@ -88,6 +88,41 @@ pub fn fmt_rate(bytes_per_sec: f64) -> String {
     format!("{}/s", fmt_bytes_compact(bytes_per_sec as u64))
 }
 
+/// Ajusta `text` a exactamente `width` caracteres: sustituye los caracteres
+/// de control por espacios (romperían la fila), trunca con `…` si es más
+/// largo y rellena con espacios para alinear a la izquierda o derecha.
+pub fn fit(text: &str, width: usize, right: bool) -> String {
+    let clean: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let count = clean.chars().count();
+    let mut s: String = if count > width {
+        if width == 0 {
+            return String::new();
+        }
+        let mut truncated: String = clean.chars().take(width - 1).collect();
+        truncated.push('…');
+        truncated
+    } else {
+        clean
+    };
+    let pad = width.saturating_sub(s.chars().count());
+    if right {
+        let mut out = String::with_capacity(width);
+        for _ in 0..pad {
+            out.push(' ');
+        }
+        out.push_str(&s);
+        out
+    } else {
+        for _ in 0..pad {
+            s.push(' ');
+        }
+        s
+    }
+}
+
 /// Barra de uso de caracteres (`█` lleno, `░` vacío) para porcentajes 0–100.
 ///
 /// `width` es el ancho total en caracteres; se redondea al porcentaje real.
@@ -99,4 +134,34 @@ pub fn usage_bar(percent: f32, width: usize) -> String {
         bar.push(if i < filled { '█' } else { '░' });
     }
     bar
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_ajusta_trunca_y_sanea() {
+        // Rellena a la izquierda/derecha exactamente al ancho.
+        assert_eq!(fit("ab", 5, false), "ab   ");
+        assert_eq!(fit("ab", 5, true), "   ab");
+        // Trunca con ellipsis cuando excede el ancho.
+        assert_eq!(fit("abcdef", 4, false), "abc…");
+        // Los caracteres de control no rompen la fila (5 chars = ancho exacto).
+        assert_eq!(fit("a\nb\tc", 5, false), "a b c");
+        // Ancho cero: siempre vacío.
+        assert_eq!(fit("algo", 0, false), "");
+    }
+
+    #[test]
+    fn usage_bar_dibuja_bloques_proporcionales() {
+        assert_eq!(usage_bar(0.0, 10), "░░░░░░░░░░");
+        assert_eq!(usage_bar(100.0, 10), "██████████");
+        assert_eq!(usage_bar(50.0, 10), "█████░░░░░");
+        // Fuera de rango: se acota, nunca paniquea.
+        assert_eq!(usage_bar(-5.0, 4), "░░░░");
+        assert_eq!(usage_bar(140.0, 4), "████");
+        // Redondeo al bloque más cercano.
+        assert_eq!(usage_bar(45.0, 10), "█████░░░░░");
+    }
 }

@@ -18,7 +18,7 @@ use ratatui::Frame;
 use sysscope_core::models::{ProcessInfo, ProcessSort, SystemSnapshot};
 
 use crate::app::App;
-use crate::components::{fmt_bytes_compact, fmt_rate, panel_block, render_status_message};
+use crate::components::{fit, fmt_bytes_compact, fmt_rate, panel_block, render_status_message};
 use crate::themes::Theme;
 
 /// Altura del bloque fijo superior (línea de estado + cabecera de tabla).
@@ -377,41 +377,6 @@ fn empty_line(filter: &str, theme: &Theme, width: u16) -> Line<'static> {
     ))
 }
 
-/// Ajusta `text` a exactamente `width` caracteres: sustituye los caracteres
-/// de control por espacios (romperían la fila), trunca con `…` si es más
-/// largo y rellena con espacios para alinear a la izquierda o derecha.
-fn fit(text: &str, width: usize, right: bool) -> String {
-    let clean: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let count = clean.chars().count();
-    let mut s: String = if count > width {
-        if width == 0 {
-            return String::new();
-        }
-        let mut truncated: String = clean.chars().take(width - 1).collect();
-        truncated.push('…');
-        truncated
-    } else {
-        clean
-    };
-    let pad = width.saturating_sub(s.chars().count());
-    if right {
-        let mut out = String::with_capacity(width);
-        for _ in 0..pad {
-            out.push(' ');
-        }
-        out.push_str(&s);
-        out
-    } else {
-        for _ in 0..pad {
-            s.push(' ');
-        }
-        s
-    }
-}
-
 /// Filtra y ordena la lista de procesos para mostrarla.
 ///
 /// Función pura (testeable sin terminal): el filtro es una coincidencia
@@ -538,19 +503,6 @@ mod tests {
         // Sin coincidencias y filtro vacío.
         assert!(visible_rows(&ps, ProcessSort::Pid, false, "nada").is_empty());
         assert_eq!(visible_rows(&ps, ProcessSort::Pid, false, "").len(), 2);
-    }
-
-    #[test]
-    fn fit_ajusta_trunca_y_sanea() {
-        // Rellena a la izquierda/derecha exactamente al ancho.
-        assert_eq!(fit("ab", 5, false), "ab   ");
-        assert_eq!(fit("ab", 5, true), "   ab");
-        // Trunca con ellipsis cuando excede el ancho.
-        assert_eq!(fit("abcdef", 4, false), "abc…");
-        // Los caracteres de control no rompen la fila (5 chars = ancho exacto).
-        assert_eq!(fit("a\nb\tc", 5, false), "a b c");
-        // Ancho cero: siempre vacío.
-        assert_eq!(fit("algo", 0, false), "");
     }
 
     #[test]

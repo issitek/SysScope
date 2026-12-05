@@ -73,11 +73,12 @@ pub fn spawn_collectors(
         ));
     }
     if config.collectors.network.enabled {
+        let mut collector = network::NetworkCollector::new();
         handles.push(spawn_family(
             "network",
             config.collectors.network.interval_ms,
             tx.clone(),
-            || DataUpdate::Network(network::collect()),
+            move || DataUpdate::Network(collector.collect()),
         ));
     }
     if config.collectors.gpu.enabled {

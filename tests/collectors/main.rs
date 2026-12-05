@@ -10,10 +10,14 @@ use sysscope_collectors::cpu::procfs::{
     average_frequency, parse_cpuinfo, parse_loadavg, parse_stat,
 };
 use sysscope_collectors::memory::procfs::parse_meminfo;
+use sysscope_collectors::network::procfs::{
+    is_interesting_iface, parse_net_connections, parse_net_dev,
+};
+use sysscope_collectors::network::NetworkCollector;
 use sysscope_collectors::process::procfs::{
     cpu_percent_between, detect_container, rate_per_sec, UidTable,
 };
-use sysscope_core::models::{CpuTimes, MetricStatus};
+use sysscope_core::models::{CpuTimes, IpFamily, MetricStatus, NetProto};
 
 const PROC_STAT: &str = include_str!("../fixtures/proc_stat.txt");
 const PROC_MEMINFO: &str = include_str!("../fixtures/proc_meminfo.txt");
@@ -24,6 +28,10 @@ const PROC_CGROUP_DOCKER_SCOPE: &str = include_str!("../fixtures/proc_cgroup_doc
 const PROC_CGROUP_K8S: &str = include_str!("../fixtures/proc_cgroup_k8s.txt");
 const PROC_CGROUP_HOST: &str = include_str!("../fixtures/proc_cgroup_host.txt");
 const PROC_PASSWD: &str = include_str!("../fixtures/proc_passwd.txt");
+const PROC_NET_DEV: &str = include_str!("../fixtures/proc_net_dev.txt");
+const PROC_NET_TCP: &str = include_str!("../fixtures/proc_net_tcp.txt");
+const PROC_NET_TCP6: &str = include_str!("../fixtures/proc_net_tcp6.txt");
+const PROC_NET_UDP: &str = include_str!("../fixtures/proc_net_udp.txt");
 
 const KB: u64 = 1024;
 
@@ -286,4 +294,172 @@ fn el_colector_de_procesos_lista_pid_1_con_datos_reales() {
             .any(|p| p.pid == std::process::id()),
         "el proceso actual debe estar en la lista"
     );
+}
+
+#[test]
+fn parse_net_dev_fixture_extrae_interfaces_reales() {
+    let counters = parse_net_dev(PROC_NET_DEV);
+    // 2 líneas de cabecera + 7 interfaces en el fixture.
+    assert_eq!(counters.len(), 7);
+
+    let enp = counters
+        .iter()
+        .find(|c| c.name == "enp8s0")
+        .expect("el fixture debe incluir enp8s0");
+    assert_eq!(enp.rx_bytes, 53_658_119_490);
+    assert_eq!(enp.rx_dropped, 50);
+    assert_eq!(enp.tx_bytes, 944_682_896);
+
+    // En loopback, enviado == recibido.
+    let lo = counters.iter().find(|c| c.name == "lo").expect("lo");
+    assert_eq!(lo.rx_bytes, lo.tx_bytes);
+
+    // El filtro conserva lo que administra un humano y descarta el plumbing
+    // de contenedores (veth, br-*, docker*).
+    let kept: Vec<&str> = counters
+        .iter()
+        .filter(|c| is_interesting_iface(&c.name))
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(kept, vec!["lo", "enp8s0", "wlp7s0", "tailscale0"]);
+}
+
+#[test]
+fn parse_tcp_fixture_decodifica_estados_direcciones_y_uid() {
+    let conns = parse_net_connections(PROC_NET_TCP, NetProto::Tcp, IpFamily::V4);
+    assert_eq!(conns.len(), 5); // 4 LISTEN + 1 ESTABLISHED
+
+    let first = &conns[0];
+    assert_eq!(first.local, "127.0.0.1:9083"); // 0100007F:237B
+    assert_eq!(first.remote, "0.0.0.0:*");
+    assert_eq!(first.state, "LISTEN");
+    assert_eq!(first.uid, 0);
+
+    // systemd-resolved en 127.0.0.53:53.
+    let dns = conns
+        .iter()
+        .find(|c| c.local == "127.0.0.53:53")
+        .expect("el fixture debe incluir el resolver");
+    assert_eq!(dns.uid, 193);
+
+    // Escucha en todas las interfaces (wildcard).
+    assert!(
+        conns
+            .iter()
+            .any(|c| c.local == "0.0.0.0:27500" && c.state == "LISTEN"),
+        "debe decodificar 0.0.0.0:27500"
+    );
+
+    // Conexión establecida real: 192.168.1.42:33162 → 104.18.10.66:443.
+    let est = conns
+        .iter()
+        .find(|c| c.state == "ESTABLISHED")
+        .expect("el fixture debe incluir una establecida");
+    assert_eq!(est.local, "192.168.1.42:33162");
+    assert_eq!(est.remote, "104.18.10.66:443");
+    assert_eq!(est.uid, 1000);
+}
+
+#[test]
+fn parse_tcp6_fixture_decodifica_direcciones_v6() {
+    let conns = parse_net_connections(PROC_NET_TCP6, NetProto::Tcp, IpFamily::V6);
+    assert_eq!(conns.len(), 3); // LISTEN + 2 ESTABLISHED
+
+    let listen = &conns[0];
+    assert_eq!(listen.state, "LISTEN");
+    assert_eq!(listen.remote, "[::]:*");
+    assert!(
+        listen.local.starts_with("[fd7a:115c:a1e0::"),
+        "local = {}",
+        listen.local
+    );
+
+    // Conectada remota a un endpoint IPv6 real (decodificación estándar:
+    // cada palabra de 32 bits del kernel en little-endian).
+    let est = conns
+        .iter()
+        .find(|c| c.state == "ESTABLISHED")
+        .expect("debe haber una establecida");
+    assert_eq!(est.remote, "[2607:f740:c::e1b]:443");
+
+    // Loopback IPv6 con puerto 80.
+    let loopback = conns
+        .iter()
+        .find(|c| c.local == "[::1]:80")
+        .expect("el fixture debe incluir [::1]:80");
+    assert_eq!(loopback.state, "ESTABLISHED");
+    assert_eq!(loopback.remote, "[::1]:34226");
+}
+
+#[test]
+fn parse_udp_fixture_no_tiene_estado_de_conexion() {
+    let conns = parse_net_connections(PROC_NET_UDP, NetProto::Udp, IpFamily::V4);
+    assert_eq!(conns.len(), 2);
+    for c in &conns {
+        // UDP es sin conexión: el estado del kernel no aplica.
+        assert_eq!(c.state, "—");
+        assert_eq!(c.remote, "0.0.0.0:*");
+        assert_eq!(c.uid, 1000);
+    }
+    assert_eq!(conns[0].local, "0.0.0.0:21119"); // 0x527F
+    assert_eq!(conns[1].local, "0.0.0.0:36146"); // 0x8D32
+}
+
+#[test]
+fn el_colector_de_red_reporta_interfaces_y_conexiones_reales() {
+    // Test de humo end-to-end sobre el /proc y sysfs de esta máquina.
+    let mut collector = NetworkCollector::new();
+    let snap = collector.collect();
+    assert_eq!(snap.status, MetricStatus::Available);
+
+    // El loopback existe en cualquier Linux con red.
+    let lo = snap
+        .interfaces
+        .iter()
+        .find(|i| i.name == "lo")
+        .expect("la interfaz 'lo' debe estar listada");
+    assert!(lo.is_virtual, "loopback es virtual");
+    // IFF_UP + operstate != down: el loopback está en uso aunque su
+    // operstate sea "unknown".
+    assert!(lo.is_up, "el loopback debe aparecer activo");
+
+    for i in &snap.interfaces {
+        assert!(
+            is_interesting_iface(&i.name),
+            "{} colado en el filtro",
+            i.name
+        );
+        // Primera muestra: sin tasas (honesto, como CPU y procesos).
+        assert!(i.rx_bytes_per_sec.is_none() && i.tx_bytes_per_sec.is_none());
+        // Direcciones: pendientes de recabar en esta etapa.
+        assert!(i.ipv4.is_empty() && i.ipv6.is_empty());
+    }
+
+    // Un sistema en ejecución siempre tiene algún socket en el kernel.
+    assert!(
+        !snap.connections.is_empty(),
+        "debe listar al menos una conexión del kernel"
+    );
+    for c in &snap.connections {
+        assert!(
+            c.local.contains(':'),
+            "dirección local mal formada: {}",
+            c.local
+        );
+        assert!(!c.user.is_empty());
+    }
+
+    // Segunda muestra tras un intervalo: las tasas ya son calculables y los
+    // contadores son monótonos.
+    std::thread::sleep(Duration::from_millis(1100));
+    let snap2 = collector.collect();
+    if let Some(enp2) = snap2.interfaces.iter().find(|i| i.name == "enp8s0") {
+        assert!(enp2.rx_bytes_per_sec.is_some() && enp2.tx_bytes_per_sec.is_some());
+    }
+    let lo2 = snap2
+        .interfaces
+        .iter()
+        .find(|i| i.name == "lo")
+        .expect("lo sigue listado");
+    assert!(lo2.rx_total >= lo.rx_total, "los contadores no disminuyen");
 }
