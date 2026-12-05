@@ -21,10 +21,11 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use sysscope_core::config::{expand_tilde, Config};
 use sysscope_core::events::{AppEvent, DataUpdate};
-use sysscope_core::models::SystemSnapshot;
+use sysscope_core::models::{AiSnapshot, MetricStatus, SystemSnapshot};
 use sysscope_core::state::SharedState;
 use sysscope_ui::app::App;
 use sysscope_ui::input::map_key;
+use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 /// Monitor avanzado de infraestructura Linux desde la terminal.
@@ -160,6 +161,10 @@ async fn event_loop(
 
     let mut state = SharedState::default();
     let mut app = App::new(&config.ui.theme);
+    // Escaneo de asociación proceso↔GPU (Etapa 6): un escaneo a la vez y
+    // conjunto de PIDs recordado para no repetir el mismo sin cambios.
+    let mut ai_scan_busy = false;
+    let mut ai_scan_pids: Vec<u32> = Vec::new();
     // Directorio del analizador bajo demanda (tecla `a` en Storage): se resuelve
     // una vez al arrancar. Si la configuración viene vacía, se usa `~`.
     let configured = if config.storage.analyze_dir.trim().is_empty() {
@@ -192,7 +197,30 @@ async fn event_loop(
                         if matches!(update, DataUpdate::Analysis(_)) {
                             app.analysis_busy = false;
                         }
+                        // Lo mismo para el escaneo proceso↔GPU (Etapa 6).
+                        if matches!(update, DataUpdate::AiLinks(_)) {
+                            ai_scan_busy = false;
+                        }
+                        // `apply` consume el update: las banderas se capturan
+                        // antes.
+                        let is_processes = matches!(update, DataUpdate::Processes(_));
+                        let is_ai_links = matches!(update, DataUpdate::AiLinks(_));
                         state.apply(update);
+                        // Detección de cargas de IA (Etapa 6): lógica pura
+                        // sobre datos ya recolectados (cmdline/comm vienen
+                        // del recolector de procesos). Se refresca cuando
+                        // llega una lista nueva o los enlaces de GPU.
+                        if is_processes {
+                            refresh_ai_workloads(&mut state);
+                            maybe_scan_ai_gpus(
+                                &state,
+                                &tx,
+                                &mut ai_scan_busy,
+                                &mut ai_scan_pids,
+                            );
+                        } else if is_ai_links {
+                            refresh_ai_workloads(&mut state);
+                        }
                         render_once(terminal, &app, &state.build_snapshot())?;
                     }
                     Some(AppEvent::Key(key)) => {
@@ -244,6 +272,57 @@ fn render_once(
         .draw(|frame| app.render(frame, snapshot))
         .context("no se pudo renderizar el dashboard")?;
     Ok(())
+}
+
+/// Detecta las cargas de IA (Etapa 6) a partir del último listado de
+/// procesos y re-fusiona los enlaces GPU más conocidos. Lógica pura sobre
+/// datos ya recolectados (`comm`/`cmdline` vienen del recolector de
+/// procesos): cero syscalls adicionales.
+fn refresh_ai_workloads(state: &mut SharedState) {
+    let Some(processes) = &state.processes else {
+        return; // aún no hay lista: el snapshot conserva «esperando datos»
+    };
+    let mut workloads = sysscope_ai::detect_workloads(processes);
+    sysscope_ai::apply_links(&mut workloads, &state.ai_links);
+    state.ai = Some(AiSnapshot {
+        status: MetricStatus::Available,
+        workloads,
+    });
+}
+
+/// Pide el escaneo asíncrono de `/proc/PID/fd` para las cargas detectadas
+/// (Etapa 6). Un escaneo a la vez y sin repetir el mismo conjunto de PIDs:
+/// las cargas de IA son procesos de larga duración y sus enlaces no cambian
+/// mientras el conjunto sea el mismo. El escaneo corre en `spawn_blocking`
+/// (syscalls fuera del bucle asíncrono) y devuelve `DataUpdate::AiLinks`
+/// con `blocking_send` —si se descartara, el indicador «ocupado» nunca se
+/// liberaría—; mismo patrón que el analizador de directorios.
+fn maybe_scan_ai_gpus(
+    state: &SharedState,
+    tx: &mpsc::Sender<AppEvent>,
+    busy: &mut bool,
+    last_pids: &mut Vec<u32>,
+) {
+    if *busy {
+        return;
+    }
+    let Some(ai) = &state.ai else { return };
+    let mut pids: Vec<u32> = ai.workloads.iter().map(|w| w.pid).collect();
+    pids.sort_unstable();
+    if pids.is_empty() {
+        *last_pids = pids; // sin cargas: no hay nada que escanear
+        return;
+    }
+    if pids == *last_pids {
+        return; // mismo conjunto: los enlaces siguen válidos
+    }
+    *last_pids = pids.clone();
+    *busy = true;
+    let tx_scan = tx.clone();
+    tokio::task::spawn_blocking(move || {
+        let links = sysscope_ai::scan_gpu_links(&pids);
+        let _ = tx_scan.blocking_send(AppEvent::Data(DataUpdate::AiLinks(links)));
+    });
 }
 
 /// Configura el logging: archivo rotado diariamente en el directorio de estado

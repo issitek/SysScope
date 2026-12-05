@@ -6,8 +6,8 @@
 //! los recolectores producen [`DataUpdate`]s.
 
 use crate::models::{
-    CpuSnapshot, DirectoryAnalysis, DiskSnapshot, GpuSnapshot, MemorySnapshot, NetworkSnapshot,
-    ProcessSnapshot,
+    AiGpuLink, CpuSnapshot, DirectoryAnalysis, DiskSnapshot, GpuSnapshot, MemorySnapshot,
+    NetworkSnapshot, ProcessSnapshot,
 };
 
 /// Tecla del teclado abstraída de la librería de terminal.
@@ -67,6 +67,9 @@ pub enum DataUpdate {
     Gpus(GpuSnapshot),
     /// Resultado de un análisis de directorios bajo demanda (Etapa 3).
     Analysis(DirectoryAnalysis),
+    /// Asociación proceso↔GPU: descriptores abiertos de las cargas de IA
+    /// detectadas (Etapa 6), escaneados fuera del bucle asíncrono.
+    AiLinks(Vec<AiGpuLink>),
 }
 
 /// Evento de la aplicación consumido por el bucle de eventos principal.

@@ -12,9 +12,10 @@
 //!
 //! Un dispositivo NVIDIA enumerado por NVML no se duplica con su fila DRM:
 //! la fuente DRM solo la usa cuando NVML no cubrió esa tarjeta (entonces el
-//! nombre sale de `/proc/driver/nvidia/gpus/*/information`).
-//!
-//! La asociación proceso↔GPU (procesos por dispositivo) es la Etapa 6.
+//! nombre sale de `/proc/driver/nvidia/gpus/*/information`). Los procesos con
+//! contexto en cada GPU NVIDIA se recolectan vía NVML (compute/graphics + VRAM
+//! por proceso); la asociación proceso↔GPU de las cargas de IA detectadas por
+//! firma vive en `sysscope-ai` (Etapa 6).
 
 pub mod drm;
 pub mod nvidia;

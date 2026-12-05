@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 authors = ["SysScope contributors"]
@@ -41,9 +41,10 @@ nvml-wrapper = "0.13"
 # crates internos
 sysscope-core = { path = "crates/sysscope-core" }
 sysscope-collectors = { path = "crates/sysscope-collectors" }
+sysscope-ai = { path = "crates/sysscope-ai" }
 sysscope-ui = { path = "crates/sysscope-ui" }
-# sysscope-ai y sysscope-analytics se añadirán aquí cuando las Etapas 6 y 7
-# los conecten (son esqueletos del workspace en el Milestone 0.1).
+# sysscope-analytics se añadirá aquí cuando la Etapa 7 lo conecte (es el
+# esqueleto restante del workspace del Milestone 0.1).
 
 [package]
 name = "sysscope"
@@ -60,6 +61,7 @@ path = "src/main.rs"
 [dependencies]
 sysscope-core.workspace = true
 sysscope-collectors.workspace = true
+sysscope-ai.workspace = true
 sysscope-ui.workspace = true
 anyhow.workspace = true
 clap.workspace = true

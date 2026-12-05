@@ -5,3 +5,6 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 description = "Detección y monitorización de cargas de trabajo de IA (llama.cpp, Ollama, vLLM, Docker, PyTorch, TensorRT)"
+
+[dependencies]
+sysscope-core.workspace = true

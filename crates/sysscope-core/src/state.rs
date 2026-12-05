@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::events::DataUpdate;
 use crate::models::{
-    CpuSnapshot, DirectoryAnalysis, DiskSnapshot, GpuSnapshot, MemorySnapshot, MetricStatus,
-    NetworkSnapshot, ProcessSnapshot, SystemSnapshot,
+    AiGpuLink, AiSnapshot, CpuSnapshot, DirectoryAnalysis, DiskSnapshot, GpuSnapshot,
+    MemorySnapshot, MetricStatus, NetworkSnapshot, ProcessSnapshot, SystemSnapshot,
 };
 
 /// Las seis pantallas principales de SysScope.
@@ -55,7 +55,7 @@ impl Screen {
             Screen::Processes => 2,
             Screen::Storage => 3,
             Screen::Network => 4,
-            Screen::GpuAi => 5,
+            Screen::GpuAi => 6,
             Screen::AlertsHistory => 7,
         }
     }
@@ -86,6 +86,12 @@ pub struct SharedState {
     pub disks: Option<DiskSnapshot>,
     pub network: Option<NetworkSnapshot>,
     pub gpus: Option<GpuSnapshot>,
+    /// Cargas de IA detectadas (las compone el bucle principal a partir del
+    /// listado de procesos; ver `sysscope-ai`).
+    pub ai: Option<AiSnapshot>,
+    /// Últimos enlaces proceso↔GPU escaneados (Etapa 6); se re-aplican a las
+    /// cargas en cada refresco de la lista de procesos.
+    pub ai_links: Vec<AiGpuLink>,
     /// Último análisis de directorios bajo demanda (Etapa 3), si hubo uno.
     pub analysis: Option<DirectoryAnalysis>,
 }
@@ -101,6 +107,7 @@ impl SharedState {
             DataUpdate::Network(s) => self.network = Some(s),
             DataUpdate::Gpus(s) => self.gpus = Some(s),
             DataUpdate::Analysis(s) => self.analysis = Some(s),
+            DataUpdate::AiLinks(links) => self.ai_links = links,
         }
     }
 
@@ -131,6 +138,10 @@ impl SharedState {
                 .gpus
                 .clone()
                 .unwrap_or_else(|| GpuSnapshot::unavailable(MetricStatus::TemporarilyUnavailable)),
+            ai: self
+                .ai
+                .clone()
+                .unwrap_or_else(|| AiSnapshot::unavailable(MetricStatus::TemporarilyUnavailable)),
             processes: self.processes.clone().unwrap_or_else(|| {
                 Rc::new(ProcessSnapshot::unavailable(
                     MetricStatus::TemporarilyUnavailable,

@@ -6,15 +6,55 @@
 //! funcionando y el snapshot no inventa GPUs. Cada métrica que NVML no pueda
 //! devolver queda en `None` (honesto, nunca un «0» engañoso).
 //!
-//! La asociación proceso↔GPU (procesos por dispositivo) llega en la Etapa 6.
+//! La memoria por proceso de NVIDIA sale de NVML (`collect_nvml_processes`);
+//! DRM sysfs no expone lista de procesos, por lo que las filas AMD/Intel
+//! llevan `processes` vacío (honesto, no inventado).
 
 use std::collections::HashSet;
 
-use nvml_wrapper::{enum_wrappers::device::TemperatureSensor, Nvml};
-use sysscope_core::models::{GpuDeviceSnapshot, GpuVendor, MetricStatus};
+use nvml_wrapper::{enum_wrappers::device::TemperatureSensor, enums::device::UsedGpuMemory, Nvml};
+use sysscope_core::models::{GpuDeviceSnapshot, GpuProcess, GpuVendor, MetricStatus};
 use tracing::debug;
 
 use super::drm::canonical_bdf;
+
+/// Procesos con contexto en la GPU según NVML (`compute` + `graphics`), con
+/// el nombre resuelto desde `/proc/PID/comm` y la memoria de GPU usada.
+/// `memory_bytes` queda en `None` honesto cuando el controlador no la
+/// reporta (p. ej. WDDM). Los PIDs repetidos entre ambas listas se
+/// conservan una sola vez (compute tiene prioridad).
+fn collect_nvml_processes(device: &nvml_wrapper::device::Device<'_>) -> Vec<GpuProcess> {
+    let mut out: Vec<GpuProcess> = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::new();
+    let lists = [
+        device.running_compute_processes().ok(),
+        device.running_graphics_processes().ok(),
+    ];
+    let kinds = ["compute", "graphics"];
+    for (list, kind) in lists.into_iter().zip(kinds) {
+        for p in list.unwrap_or_default() {
+            if !seen.insert(p.pid) {
+                continue;
+            }
+            let memory_bytes = match p.used_gpu_memory {
+                UsedGpuMemory::Used(m) => Some(m),
+                UsedGpuMemory::Unavailable => None,
+            };
+            let name = std::fs::read_to_string(format!("/proc/{}/comm", p.pid))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("pid {}", p.pid));
+            out.push(GpuProcess {
+                pid: p.pid,
+                name,
+                memory_bytes,
+                process_type: Some(kind.to_string()),
+            });
+        }
+    }
+    out
+}
 
 /// `true` si el controlador de kernel de NVIDIA está cargado (es decir, hay
 /// GPU NVIDIA que consultar). Sirve para no pagar el coste de NVML —mapear
@@ -90,6 +130,8 @@ impl NvmlSource {
                 .ok()
                 .map(|milliwatts| milliwatts as f32 / 1000.0);
             let utilization = device.utilization_rates().ok().map(|u| u.gpu as f32);
+            // Procesos con contexto en esta GPU (compute/graphics) y su VRAM.
+            let processes = collect_nvml_processes(&device);
 
             devices.push(GpuDeviceSnapshot {
                 id,
@@ -101,7 +143,7 @@ impl NvmlSource {
                 temperature_c: temperature,
                 power_watts,
                 status: MetricStatus::Available,
-                processes: Vec::new(),
+                processes,
             });
         }
         (bdfs, devices)

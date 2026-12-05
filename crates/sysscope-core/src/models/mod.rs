@@ -6,6 +6,7 @@
 //! interfaz nunca muestra un "0" engañoso para una métrica que el hardware no
 //! expone.
 
+mod ai;
 mod alert;
 mod cpu;
 mod disk;
@@ -14,10 +15,11 @@ mod memory;
 mod network;
 mod process;
 
+pub use ai::{AiGpuLink, AiSnapshot, AiWorkload, RuntimeKind};
 pub use alert::{Alert, AlertSeverity, AlertState};
 pub use cpu::{CoreUsage, CpuSnapshot, CpuTimes};
 pub use disk::{DirectoryAnalysis, DirectoryEntryInfo, DiskSnapshot, FileSystemSnapshot};
-pub use gpu::{GpuDeviceSnapshot, GpuSnapshot, GpuVendor};
+pub use gpu::{canonical_bdf, extract_bdf, GpuDeviceSnapshot, GpuProcess, GpuSnapshot, GpuVendor};
 pub use memory::MemorySnapshot;
 pub use network::{ConnectionInfo, InterfaceSnapshot, IpFamily, NetProto, NetworkSnapshot};
 pub use process::{ProcessInfo, ProcessSnapshot, ProcessSort};
@@ -73,6 +75,9 @@ pub struct SystemSnapshot {
     pub disks: DiskSnapshot,
     pub network: NetworkSnapshot,
     pub gpus: GpuSnapshot,
+    /// Cargas de IA detectadas (runtimes conocidos + asociación proceso↔GPU,
+    /// Etapa 6).
+    pub ai: AiSnapshot,
     pub processes: Rc<ProcessSnapshot>,
     pub alerts: Vec<Alert>,
     /// Último análisis de directorios bajo demanda (Etapa 3), si se lanzó uno.

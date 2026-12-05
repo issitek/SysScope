@@ -16,16 +16,19 @@ Rust y produce un único binario autónomo.
 
 ---
 
-## Estado actual — Milestone 0.5 (Etapa 5: GPU)
+## Estado actual — Milestone 0.6 (Etapa 6: IA)
 
-Este hito entrega la pantalla de **GPU con datos reales**: NVIDIA vía NVML
-(`nvml-wrapper`, carga dinámica de `libnvidia-ml.so` —inicialización diferida:
-solo se paga su coste en máquinas con controlador NVIDIA—) y AMD/Intel vía
-DRM sysfs (`/sys/class/drm`: VRAM dedicada, utilización, temperatura y consumo
-desde hwmon, con nombres comerciales desde `pci.ids`). Las tarjetas DRM sin
-controlador de GPU conocido (captures USB, adaptadores remotos) se descartan, y
-un dispositivo NVIDIA no se duplica entre NVML y su fila DRM de respaldo. Los
-runtimes de IA y la asociación proceso↔GPU siguen en la Etapa 6.
+Este hito entrega las **cargas de IA con datos reales**: detección por firma
+de runtimes conocidos (llama.cpp, Ollama, vLLM, PyTorch, TensorRT) sobre
+`comm`/`cmdline` que ya recolecta la pantalla de procesos —lógica pura, cero
+syscalls adicionales—, **asociación proceso↔GPU** por descriptores abiertos
+(`/proc/PID/fd` → `/dev/nvidiaN` y `/dev/dri/*`, escaneo acotado y deduplicado
+fuera del bucle asíncrono) y **VRAM por proceso** NVIDIA vía NVML (listas
+compute/graphics ya dentro del recolector de GPU). Los procesos de IA que viven
+en contenedores se etiquetan con su identificador Docker/Podman. Verificado en
+el banco de pruebas con un `llama-server` real (modelo GGUF dentro de Docker)
+detectado en vivo, con su GPU honestamente «—» al no ser legibles sus fds sin
+privilegios.
 
 | Área | Estado |
 |------|--------|
@@ -43,9 +46,9 @@ runtimes de IA y la asociación proceso↔GPU siguen en la Etapa 6.
 | Pantalla **Network**: interfaces con tráfico + conexiones TCP/UDP | ✅ Implementada |
 | Recolector de **GPU** real (NVML + DRM sysfs + hwmon + `pci.ids`) | ✅ Datos reales |
 | Pantalla **GPU & AI**: tabla de GPU con VRAM, uso, temperatura y consumo | ✅ Implementada |
+| Detección de **cargas de IA** real (runtimes + asociación proceso↔GPU + VRAM por proceso) | ✅ Datos reales |
 | Dashboard de 6 pantallas con navegación y foco | ✅ Implementado |
 | Ciclo de vida de terminal a prueba de fallos | ✅ Implementado |
-| Cargas de IA (Etapa 6) | ⏳ Placeholder honesto |
 | Alertas + historial SQLite (Etapa 7) | ⏳ Placeholder honesto |
 | Empaquetado y distribución (Etapa 8) | ⏳ Pendiente |
 
@@ -53,16 +56,17 @@ Las pantallas aún no conectadas muestran un marcador de posición que indica su
 etapa de implementación («En desarrollo — Etapa N»), en lugar de inventar
 métricas.
 
-### Rendimiento medido (banco de pruebas de la Etapa 5)
+### Rendimiento medido (banco de pruebas de la Etapa 6)
 
 Máquina Fedora 44, Xeon E5-2699 v3 (72 hilos), **2300+ procesos activos**, load
-average 14–28 y **dos GPU reales** (Tesla P100 vía NVML con driver 580 + Radeon
-540 vía amdgpu) — escenario extremo, lejos del "reposo" que mide el objetivo:
+average variable y **dos GPU reales** (Tesla P100 vía NVML con driver 580 +
+Radeon 540 vía amdgpu) — escenario extremo, lejos del "reposo" que mide el
+objetivo:
 
 | Métrica | Valor | Objetivo v1.0 |
 |---------|-------|---------------|
-| RAM pico (VmHWM), GPU activa | 42.7 MiB | < 40 MiB (ver nota NVML) |
-| RAM pico, `[collectors.gpu] enabled = false` | 18.9 MiB | < 40 MiB ✅ |
+| RAM pico (VmHWM), GPU activa | 43.3 MiB | < 40 MiB (ver nota NVML) |
+| RAM pico, `[collectors.gpu] enabled = false` | 21.5 MiB | < 40 MiB ✅ |
 | CPU en reposo (release) | ~12–13 % de 1 núcleo | < 1 % (ver nota) |
 
 La nota NVML: `Nvml::init()` mapea `libnvidia-ml`/`libcuda` y reserva su
@@ -72,8 +76,19 @@ biblioteca del controlador, ajeno a la aplicación. Por eso la inicialización e
 en máquinas sin hardware NVIDIA no se paga ni un byte, y el objetivo de 40 MiB
 se cumple con holgura (el resto del recolector GPU añade ~1–2 MiB: tabla
 `pci.ids` parseada *en streaming* y filtrada a fabricantes de GPU). Con GPU
-presente, cada segundo son ~12 llamadas NVML + unas pocas docenas de lecturas
-sysfs: trabajo despreciable frente al suelo de *syscalls* del banco.
+presente, cada segundo son ~12–16 llamadas NVML —las extra por GPU son las
+listas de procesos compute/graphics de la Etapa 6 (count + lista cada una)— +
+unas pocas docenas de lecturas sysfs: trabajo despreciable frente al suelo de
+*syscalls* del banco.
+
+La nota de la Etapa 6: la detección de cargas de IA **no añade syscalls** —
+opera por firmas sobre `comm`/`cmdline` que el recolector de procesos ya
+recolecta (búsqueda de subcadenas sin asignaciones por proceso)—. El escaneo
+de descriptores (`/proc/PID/fd`) solo se lanza si hay cargas detectadas, se
+limita a sus PIDs, se deduplica por conjunto (no se repite mientras el conjunto
+no cambie) y corre en `spawn_blocking`; sin cargas de IA el coste es
+exactamente cero. Medido en el banco con un `llama-server` real corriendo:
+CPU y RAM sin variación apreciable frente a la Etapa 5.
 
 La nota del suelo de *syscalls*: en este banco el escaneo de 2300
 procesos/segundo realiza ~7000 lecturas de `/proc`, cuyo coste medido en bruto
@@ -96,9 +111,10 @@ los procesos y los discos usan `sysinfo` (features `system`, `user`, `disk` y
 `linux-tmpfs`) complementado con `/proc/PID/*` para tasas y contenedores; la
 GPU usa NVML (`nvml-wrapper`, que carga `libnvidia-ml.so` dinámicamente en
 tiempo de ejecución —sin drivers NVIDIA el binario funciona con normalidad—) y
-DRM sysfs. Los montajes de red (CIFS/NFS) se excluyen a propósito: un
-`statvfs` colgado en un servidor caído congelaría el dashboard. SQLite llegará
-en la Etapa 7.
+DRM sysfs. La detección de cargas de IA no añade dependencias: firmas sobre
+datos ya recolectados más `/proc/PID/fd` y sysfs. Los montajes de red (CIFS/NFS)
+se excluyen a propósito: un `statvfs` colgado en un servidor caído congelaría
+el dashboard. SQLite llegará en la Etapa 7.
 
 ---
 
@@ -118,7 +134,7 @@ El binario resultante es `target/release/sysscope` (o `target/debug/sysscope`).
 
 ```sh
 cargo build --workspace     # compila todas las crates del workspace
-cargo test  --workspace     # 83 tests: parsers de /proc + red + procesos + almacenamiento + GPU + analizador + config + UI
+cargo test  --workspace     # 99 tests: parsers de /proc + red + procesos + almacenamiento + GPU + IA + analizador + config + UI
 cargo clippy --workspace --all-targets -- -D warnings   # lint estricto
 cargo fmt --all             # formato
 ```
@@ -199,9 +215,11 @@ fijo por relevancia: establecidas → escuchando → resto de TCP → UDP.
 4. **GPU & AI** — tabla real de GPU: nombre comercial (NVML o `pci.ids`),
    fabricante, VRAM usada/total, utilización, temperatura y consumo, con
    dirección PCI; los datos de NVIDIA salen de NVML (inicialización diferida)
-   y los de AMD/Intel de DRM sysfs + hwmon. El panel de runtimes de IA
-   (llama.cpp, Ollama, vLLM…) y la asociación proceso↔GPU llegan en 0.6.
-   *Datos reales de GPU en 0.5.*
+   y los de AMD/Intel de DRM sysfs + hwmon. Panel inferior **Cargas de IA**:
+   procesos identificados como runtimes conocidos (llama.cpp, Ollama, vLLM,
+   PyTorch, TensorRT) con su PID, usuario, GPU asociada (descriptores
+   abiertos), VRAM por proceso (NVIDIA vía NVML) y contenedor Docker/Podman.
+   *Datos reales de GPU en 0.5 y de IA en 0.6.*
 5. **Network** — interfaces reales con tráfico de entrada/salida por segundo,
    totales, estado del enlace y velocidad; tabla de conexiones TCP/UDP del
    kernel con direcciones decodificadas, estado, usuario y filtro vivo. La
@@ -273,9 +291,11 @@ sysscope/
     ├── sysscope-core/         # modelos normalizados, eventos, estado, config
     ├── sysscope-collectors/   # recolectores: /proc + sysinfo (CPU, memoria,
     │                          #   procesos, almacenamiento, red) + GPU (NVML
-    │                          #   + DRM sysfs) + analizador de directorios
+    │                          #   + DRM sysfs + procesos por dispositivo)
+    │                          #   + analizador de directorios
     ├── sysscope-ui/           # dashboard Ratatui: pantallas, componentes, temas
-    ├── sysscope-ai/           # detección de cargas de IA (esqueleto, Etapa 6)
+    ├── sysscope-ai/           # detección de cargas de IA: runtimes por firma
+    │                          #   + asociación proceso↔GPU por /proc/PID/fd
     └── sysscope-analytics/    # alertas y tendencias (esqueleto, Etapa 7)
 ```
 
@@ -285,7 +305,11 @@ asíncrona (Tokio) con intervalo independiente del refresco visual. Producen
 actualización se descarta (*latest-wins*) para no acumular eventos ni congelar
 la UI. El bucle principal consume ticks, teclado y datos, compone un
 `SystemSnapshot` y renderiza. El listado de procesos viaja en un `Rc` para que
-componer el snapshot en cada tick no copie miles de entradas.
+componer el snapshot en cada tick no copie miles de entradas. Las cargas de IA
+se **derivan en el bucle principal** con lógica pura sobre ese listado
+(cero syscalls) y su asociación proceso↔GPU se escanea en `spawn_blocking`
+—un escaneo a la vez, deduplicado por conjunto de PIDs—, con el mismo
+patrón de resultados asíncronos que el analizador de directorios.
 
 **Ciclo de vida de la terminal:** se activa el modo crudo y la pantalla
 alternativa al iniciar, y se restauran de forma garantizada al salir —incluido
@@ -311,14 +335,16 @@ usuario en un estado roto.
   descartes) y conexiones TCP/UDP del kernel (`/proc/net/{tcp,tcp6,udp,udp6}`:
   direcciones decodificadas, estados, colas y usuario), con filtro vivo y
   orden por relevancia.
-- ✅ **Etapa 5 — GPU** *(v0.5, este hito)*: NVIDIA vía NVML
+- ✅ **Etapa 5 — GPU** *(v0.5)*: NVIDIA vía NVML
   (`nvml-wrapper`, carga dinámica diferida) y AMD/Intel vía DRM sysfs (VRAM
   dedicada, utilización, temperatura y consumo desde hwmon), con nombres
   comerciales desde `pci.ids` (parseo en *streaming*, filtrado a fabricantes de
-  GPU) y fila de respaldo para NVIDIA sin NVML. La asociación proceso↔GPU pasa
-  a la Etapa 6 (junto con la detección de runtimes).
-- ⬜ **Etapa 6 — IA**: detección de runtimes (llama.cpp, Ollama, vLLM, Docker,
-  PyTorch, TensorRT) y asociación proceso↔GPU (procesos por dispositivo).
+  GPU) y fila de respaldo para NVIDIA sin NVML.
+- ✅ **Etapa 6 — IA** *(v0.6, este hito)*: detección de runtimes por firma
+  (llama.cpp, Ollama, vLLM, PyTorch, TensorRT; Docker/Podman como etiqueta de
+  contenedor) sobre datos ya recolectados, asociación proceso↔GPU por
+  descriptores abiertos (`/dev/nvidiaN` vía minor del controlador, `/dev/dri/*`
+  vía sysfs) y VRAM por proceso NVIDIA vía NVML (listas compute/graphics).
 - ⬜ **Etapa 7 — Alertas e historial**: motor de analítica (umbrales, histéresis)
   e historial persistente en SQLite con retención configurable.
 - ⬜ **Etapa 8 — Empaquetado**: distribución como binario único/paquetes y

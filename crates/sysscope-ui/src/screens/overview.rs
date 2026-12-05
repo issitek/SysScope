@@ -193,7 +193,7 @@ fn render_modules(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app:
             theme,
         ),
         module_line("Red", 4, snapshot.network.status.is_available(), theme),
-        module_line("GPU & AI", 5, snapshot.gpus.status.is_available(), theme),
+        module_line("GPU & AI", 6, snapshot.gpus.status.is_available(), theme),
         module_line("Alertas & Historial", 7, false, theme),
     ];
     frame.render_widget(Paragraph::new(lines), inner);
