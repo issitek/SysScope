@@ -31,6 +31,10 @@ pub struct App {
     pub focused_panel: usize,
     pub cpu_history: Vec<u64>,
     pub mem_history: Vec<u64>,
+    /// Historial de tasas agregadas de red (bytes/segundo RX y TX) para las
+    /// sparklines del mini-panel Red de la Overview.
+    pub net_rx_history: Vec<u64>,
+    pub net_tx_history: Vec<u64>,
     pub theme: Theme,
     /// Criterio de ordenación de la pantalla de procesos.
     pub sort: ProcessSort,
@@ -62,6 +66,8 @@ impl App {
             focused_panel: 0,
             cpu_history: Vec::new(),
             mem_history: Vec::new(),
+            net_rx_history: Vec::new(),
+            net_tx_history: Vec::new(),
             theme: themes::theme_from_name(theme_name),
             sort: ProcessSort::default(),
             sort_desc: true,
@@ -226,6 +232,11 @@ impl App {
                 &mut self.mem_history,
                 snapshot.memory.usage_percent() as u64,
             );
+        }
+        // Tasas agregadas de red (None en la primera muestra: no se registra).
+        if let Some((rx, tx)) = screens::overview::aggregate_net_rates(&snapshot.network) {
+            push_sample(&mut self.net_rx_history, rx as u64);
+            push_sample(&mut self.net_tx_history, tx as u64);
         }
         self.push_disk_history(&snapshot.disks);
     }
@@ -470,6 +481,8 @@ mod tests {
             growth_percent: 0.0,
             read_bytes: None,
             write_bytes: None,
+            read_bps: 0.0,
+            write_bps: 0.0,
         }
     }
 

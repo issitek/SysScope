@@ -45,6 +45,12 @@ impl CpuCollector {
         let load_avg = std::fs::read_to_string("/proc/loadavg")
             .ok()
             .and_then(|s| procfs::parse_loadavg(&s));
+        let uptime = std::fs::read_to_string("/proc/uptime")
+            .ok()
+            .and_then(|s| procfs::parse_uptime(&s));
+        // Temperatura de CPU: best effort vía hwmon (None honesto si no hay
+        // sensor; el escaneo son unas pocas lecturas pequeñas por tick).
+        let temperature = procfs::find_cpu_temperature("/sys/class/hwmon");
         let info = std::fs::read_to_string("/proc/cpuinfo")
             .ok()
             .map(|s| procfs::parse_cpuinfo(&s));
@@ -88,6 +94,8 @@ impl CpuCollector {
             frequency_mhz: freq_avg,
             load_avg,
             times: Some(agg),
+            uptime_seconds: uptime,
+            temperature_c: temperature,
         }
     }
 }

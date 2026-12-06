@@ -29,6 +29,11 @@ pub struct FileSystemSnapshot {
     pub read_bytes: Option<u64>,
     /// Bytes escritos al dispositivo desde el arranque (mismas condiciones).
     pub write_bytes: Option<u64>,
+    /// Tasa de lectura entre muestras (bytes/segundo). `0.0` en la primera
+    /// muestra de la sesión y en filesystems sin dispositivo de bloque.
+    pub read_bps: f64,
+    /// Tasa de escritura entre muestras (bytes/segundo, mismas condiciones).
+    pub write_bps: f64,
 }
 
 /// Snapshot de almacenamiento (sistemas de archivos).

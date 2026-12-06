@@ -23,6 +23,7 @@
 //! excluyen a propósito: un `statvfs` colgado congelaría el dashboard.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use sysinfo::{DiskRefreshKind, Disks};
 use tracing::debug;
@@ -75,14 +76,18 @@ fn usage_stats(total: u64, available: u64) -> (u64, f32) {
     (used, percent)
 }
 
-/// Recolector con estado: conserva la instancia de [`Disks`] entre muestras y
-/// la línea base de crecimiento por punto de montaje.
+/// Recolector con estado: conserva la instancia de [`Disks`] entre muestras,
+/// la línea base de crecimiento por punto de montaje y los totales de E/S
+/// anteriores (para calcular tasas bytes/segundo).
 #[derive(Default)]
 pub struct StorageCollector {
     /// `None` hasta la primera colectura exitosa (o si falla siempre).
     disks: Option<Disks>,
     /// mount_point -> porcentaje de uso de la primera muestra de la sesión.
     baselines: HashMap<String, f32>,
+    /// mount_point -> (totales de lectura/escritura previos, instante de esa
+    /// muestra). Las tasas `read_bps`/`write_bps` son el delta entre muestras.
+    prev_io: HashMap<String, (u64, u64, Instant)>,
 }
 
 impl StorageCollector {
@@ -110,6 +115,7 @@ impl StorageCollector {
         disks.refresh_specifics(true, kind);
 
         let mut filesystems: Vec<FileSystemSnapshot> = Vec::new();
+        let now = Instant::now();
         for disk in disks.iter() {
             let fs_type = disk.file_system().to_string_lossy().into_owned();
             if !is_interesting_fs(&fs_type) {
@@ -130,6 +136,30 @@ impl StorageCollector {
             // Los totales de /proc/diskstats solo existen para dispositivos de
             // bloque; para tmpfs/overlay/etc. serían 0 engañosos.
             let block_device = device.starts_with("/dev/");
+            // Tasas entre la muestra anterior y la actual (0.0 en la primera
+            // o si el contador del dispositivo se reinició: saturating_sub).
+            let (read_bps, write_bps) = if block_device {
+                let cur = (usage.total_read_bytes, usage.total_written_bytes);
+                let rates = match self.prev_io.get(&mount_point) {
+                    Some(&(prev_r, prev_w, prev_t)) => {
+                        let dt = now.duration_since(prev_t).as_secs_f64();
+                        if dt > 0.001 {
+                            (
+                                cur.0.saturating_sub(prev_r) as f64 / dt,
+                                cur.1.saturating_sub(prev_w) as f64 / dt,
+                            )
+                        } else {
+                            (0.0, 0.0)
+                        }
+                    }
+                    None => (0.0, 0.0),
+                };
+                self.prev_io
+                    .insert(mount_point.clone(), (cur.0, cur.1, now));
+                rates
+            } else {
+                (0.0, 0.0)
+            };
             filesystems.push(FileSystemSnapshot {
                 mount_point,
                 device,
@@ -141,6 +171,8 @@ impl StorageCollector {
                 growth_percent: percent - *baseline,
                 read_bytes: block_device.then_some(usage.total_read_bytes),
                 write_bytes: block_device.then_some(usage.total_written_bytes),
+                read_bps,
+                write_bps,
             });
         }
 
@@ -148,6 +180,7 @@ impl StorageCollector {
         // límite tras desmontajes prolongados).
         let live: HashSet<&str> = filesystems.iter().map(|f| f.mount_point.as_str()).collect();
         self.baselines.retain(|m, _| live.contains(m.as_str()));
+        self.prev_io.retain(|m, _| live.contains(m.as_str()));
 
         // Orden determinista y familiar (como `df`): por punto de montaje.
         filesystems.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
@@ -227,6 +260,22 @@ mod tests {
                 "{}: E/S incoherente con el dispositivo",
                 fs.mount_point
             );
+            // Tasas siempre finitas y no negativas (saturating_sub ante
+            // reinicios de contador); tmpfs exactamente 0.
+            assert!(fs.read_bps.is_finite() && fs.read_bps >= 0.0);
+            assert!(fs.write_bps.is_finite() && fs.write_bps >= 0.0);
+            if !fs.device.starts_with("/dev/") {
+                assert_eq!(
+                    fs.read_bps, 0.0,
+                    "{}: tmpfs sin tasa de lectura",
+                    fs.mount_point
+                );
+                assert_eq!(
+                    fs.write_bps, 0.0,
+                    "{}: tmpfs sin tasa de escritura",
+                    fs.mount_point
+                );
+            }
         }
         // Segunda muestra: la línea base ya existe → crecimiento ≈ 0 y estable.
         let snap2 = collector.collect();

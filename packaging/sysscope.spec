@@ -9,7 +9,7 @@
 # release (mismo commit que sube la versión del workspace).
 
 Name:           sysscope
-Version:        0.8.0
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        Monitor avanzado de infraestructura Linux desde la terminal
 License:        MIT
@@ -49,6 +49,13 @@ install -Dm644 config.example.toml \
 %{_datadir}/doc/%{name}/config.example.toml
 
 %changelog
+* Sat Dec 05 2026 SysScope Dev <dev@sysscope.local> - 0.9.0-1
+- Overview rediseñada al estilo de btop: mini-paneles Red, Disco, GPU y
+  Top procesos, con layout adaptativo en tres niveles.
+- Nueva información del sistema: uptime y temperatura de CPU (hwmon) en el
+  panel CPU, y tasas de E/S por dispositivo en el recolector de almacenamiento.
+- Paneles con esquinas redondeadas y barras de uso coloreadas por umbral.
+
 * Sat Dec 05 2026 SysScope Dev <dev@sysscope.local> - 0.8.0-1
 - Primer empaquetado: binario único, página de manual y config de ejemplo.
 - Motor de alertas con histéresis, historial SQLite con retención

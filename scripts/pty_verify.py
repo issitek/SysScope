@@ -13,7 +13,8 @@ mínimo (rejilla de celdas) para comprobar el contenido visible de cada fase sin
 confundirse con los diffs de frames de ratatui.
 
 Comprobaciones:
-  1. Overview con datos reales (topología, MHz, RAM, load) y "Procesos: activo".
+  1. Overview estilo btop con datos reales: topología, MHz, RAM, load, uptime,
+     temperatura y mini-paneles Red/Disco/GPU/Top procesos.
   2. Pantalla Processes real: columnas, recuento, ordenación (s/r) y pie contextual.
   3. Filtro vivo: coincidencia por nombre/cmdline y cmdline en la línea de detalle.
   4. Pantalla Storage real: paneles, tabla de filesystems con barra de uso,
@@ -334,9 +335,30 @@ def main():
         "gauge CPU con %",
         re.search(r"CPU \d+\.\d%", t_overview) is not None,
     )
+    # --- Overview estilo btop (Milestone 0.9): uptime, temperatura y
+    #     mini-paneles Red/Disco/GPU/Top procesos --------------------------
     check(
-        "Overview marca Procesos como 'activo'",
-        "activo" in t_overview.lower(),
+        "uptime en la línea de CPU",
+        re.search(r"\d+d \d+h|\d+h \d+m|\d+m \d+s", t_overview) is not None,
+    )
+    check(
+        "mini-panel Red (tasas + conexiones)",
+        "Red" in t_overview
+        and "conexiones" in t_overview
+        and "↓" in t_overview,
+    )
+    check("mini-panel Disco", "Disco" in t_overview)
+    check(
+        "mini-panel GPU (dispositivos o ausencia honesta)",
+        "GPU" in t_overview
+        and (
+            re.search(r"\d+(\.\d+)?[KMG]/\d+(\.\d+)?[KMG]", t_overview)
+            or "Sin GPU" in t_overview
+        ),
+    )
+    check(
+        "top de procesos con columnas",
+        all(h in t_overview for h in ("PID", "NAME", "CPU%", "RAM")),
     )
 
     # 2. Pantalla Processes real.
@@ -354,8 +376,11 @@ def main():
     # 3. Filtro vivo.
     check("prompt de búsqueda con cursor", "/sysscope█" in t_typing)
     check("filtro aplicado tras Enter", "filtro: /sysscope" in t_filter)
-    m = re.search(r"1 de \d+ proceso", t_filter)
-    check("recuento filtrado '1 de N'", m is not None, m.group(0) if m else "")
+    # El filtro casa al menos la propia instancia; en la máquina puede haber
+    # más instancias de sysscope corriendo (el recuento exacto no es
+    # determinista), por eso se exige N ≥ 1 y no un valor fijo.
+    m = re.search(r"[1-9]\d* de \d+ proceso", t_filter)
+    check("recuento filtrado 'N de M'", m is not None, m.group(0) if m else "")
     check("detalle muestra la cmdline del binario",
           "debug/sysscope" in t_filter or "target/debug" in t_filter)
 

@@ -320,6 +320,8 @@ mod tests {
             growth_percent: 0.0,
             read_bytes: None,
             write_bytes: None,
+            read_bps: 0.0,
+            write_bps: 0.0,
         }
     }
 

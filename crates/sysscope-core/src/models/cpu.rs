@@ -82,6 +82,11 @@ pub struct CpuSnapshot {
     pub load_avg: Option<[f64; 3]>,
     /// Contabilidad de tiempo de CPU (agregada).
     pub times: Option<CpuTimes>,
+    /// Uptime del sistema en segundos (`/proc/uptime`), si se pudo leer.
+    pub uptime_seconds: Option<u64>,
+    /// Temperatura del paquete de CPU en °C (sensor hwmon del driver de
+    /// CPU), si el hardware/kernel la expone. `None` honesto cuando no hay.
+    pub temperature_c: Option<f32>,
 }
 
 impl CpuSnapshot {
@@ -96,6 +101,8 @@ impl CpuSnapshot {
             frequency_mhz: None,
             load_avg: None,
             times: None,
+            uptime_seconds: None,
+            temperature_c: None,
         }
     }
 }

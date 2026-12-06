@@ -7,6 +7,7 @@ pub mod sparkline;
 
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::Style;
+use ratatui::symbols::border::ROUNDED;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
@@ -19,9 +20,11 @@ pub use gauge::draw_gauge;
 pub use placeholder::render_placeholder;
 pub use sparkline::sparkline_string;
 
-/// Crea un panel con borde y título. Resalta el borde si tiene el foco.
+/// Crea un panel con borde redondeado y título (estilo btop). Resalta el
+/// borde si tiene el foco.
 pub fn panel_block(title: &str, theme: &Theme, focused: bool) -> Block<'static> {
     Block::bordered()
+        .border_set(ROUNDED)
         .title(format!(" {} ", title))
         .border_style(theme.border_style(focused))
 }
@@ -146,9 +149,50 @@ pub fn gpu_vendor_label(vendor: GpuVendor) -> &'static str {
     }
 }
 
+/// Formatea un uptime en segundos como texto compacto con dos unidades:
+/// `12d 3h`, `3h 12m`, `12m 5s` o `45s`.
+pub fn fmt_uptime(seconds: u64) -> String {
+    let days = seconds / 86400;
+    let hours = (seconds % 86400) / 3600;
+    let minutes = (seconds % 3600) / 60;
+    let secs = seconds % 60;
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else if minutes > 0 {
+        format!("{minutes}m {secs}s")
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// Barra de uso con color por umbral (estilo btop): la parte llena usa
+/// [`Theme::usage_color`] y la vacía se atenúa. Devuelve *spans* listos para
+/// componer una `Line` (una cadena no puede llevar dos colores).
+pub fn usage_bar_spans(percent: f32, width: usize, theme: &Theme) -> Vec<Span<'static>> {
+    let clamped = percent.clamp(0.0, 100.0);
+    let filled = ((clamped / 100.0) * width as f32).round() as usize;
+    let mut spans = Vec::with_capacity(2);
+    if filled > 0 {
+        spans.push(Span::styled(
+            "█".repeat(filled),
+            Style::default().fg(theme.usage_color(percent)),
+        ));
+    }
+    if filled < width {
+        spans.push(Span::styled(
+            "░".repeat(width - filled),
+            Style::default().fg(theme.dim),
+        ));
+    }
+    spans
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::style::Color;
 
     #[test]
     fn gpu_vendor_label_estable() {
@@ -181,5 +225,39 @@ mod tests {
         assert_eq!(usage_bar(140.0, 4), "████");
         // Redondeo al bloque más cercano.
         assert_eq!(usage_bar(45.0, 10), "█████░░░░░");
+    }
+
+    #[test]
+    fn fmt_uptime_usa_dos_unidades_compactas() {
+        assert_eq!(fmt_uptime(0), "0s");
+        assert_eq!(fmt_uptime(45), "45s");
+        assert_eq!(fmt_uptime(65), "1m 5s");
+        assert_eq!(fmt_uptime(3600), "1h 0m");
+        assert_eq!(fmt_uptime(3 * 3600 + 12 * 60), "3h 12m");
+        assert_eq!(fmt_uptime(86400), "1d 0h");
+        assert_eq!(fmt_uptime(12 * 86400 + 3 * 3600), "12d 3h");
+    }
+
+    #[test]
+    fn usage_bar_spans_colorea_por_umbral() {
+        let theme = crate::themes::DARK;
+        // 50 % de 10: lleno verde + vacío atenuado.
+        let spans = usage_bar_spans(50.0, 10, &theme);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].content, "█████");
+        assert_eq!(spans[0].style.fg, Some(Color::Green));
+        assert_eq!(spans[1].content, "░░░░░");
+        assert_eq!(spans[1].style.fg, Some(Color::DarkGray));
+        // 0 %: solo vacío (un span).
+        let spans = usage_bar_spans(0.0, 4, &theme);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].content, "░░░░");
+        // 100 %: solo lleno (un span), color crítico ≥ 85.
+        let spans = usage_bar_spans(90.0, 4, &theme);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].content, "████");
+        assert_eq!(spans[0].style.fg, Some(Color::Red));
+        // Ancho cero: sin spans, sin pánico.
+        assert!(usage_bar_spans(50.0, 0, &theme).is_empty());
     }
 }

@@ -16,21 +16,27 @@ Rust y produce un único binario autónomo.
 
 ---
 
-## Estado actual — Milestone 0.8 (Etapa 8: Empaquetado y verificación)
+## Estado actual — Milestone 0.9 (Overview estilo btop)
 
-Este hito cierra la v1.0. **Empaquetado**: Makefile con objetivos de
-desarrollo e instalación (`build`/`test`/`lint`/`install`/`uninstall`/`dist`/
-`rpm`/`verify`/`clean`), página de manual groff, spec RPM **construido y
-verificado** con `rpmbuild` (binario extraído del paquete funcional) y
-tarball autónomo (binario + manual + config de ejemplo + documentación) —sin
-dependencias de sistema: SQLite va empaquetado y NVML se carga dinámicamente.
-**Verificación formal de objetivos**: con configuración controlada (sin el
-suelo de *syscalls* del banco) el overhead propio de la aplicación mide
-**0,40 % de CPU y 13,4 MiB de RAM**; los arneses de verificación viven en
-`scripts/` (pty end-to-end de 88 comprobaciones, medición de rendimiento y
-estabilidad prolongada con procedimiento de 24 h). Las seis pantallas están
-implementadas con datos reales; suite de 120 tests, clippy `-D warnings` y
-fmt en verde.
+Tras cerrar la v1.0 (empaquetado y verificación formal en 0.8), la **Overview
+se rediseñó al estilo de btop**: panel de CPU enriquecido (uptime y
+temperatura de CPU vía hwmon) y una fila de mini-paneles vivos —**Red**
+(tasas agregadas con sparklines de auto-escala), **Disco** (uso por
+filesystem con barras coloreadas por umbral + E/S agregada), **GPU** (nombre,
+uso, VRAM y temperatura por dispositivo) y **Top procesos** (mayores por CPU
+con RAM)—, todo con layout adaptativo en tres niveles según el tamaño del
+terminal y esquinas redondeadas. El recolector de almacenamiento ahora también
+reporta **tasas de E/S por dispositivo** (delta de `/proc/diskstats` entre
+muestras). Las seis pantallas están implementadas con datos reales; suite de
+129 tests, clippy `-D warnings` y fmt en verde. Los hitos previos:
+
+- **0.8 — Empaquetado y verificación**: Makefile con objetivos de desarrollo e
+  instalación (`build`/`test`/`lint`/`install`/`uninstall`/`dist`/`rpm`/
+  `verify`/`clean`), página de manual groff, spec RPM **construido y
+  verificado** con `rpmbuild` y tarball autónomo; **verificación formal de
+  objetivos**: con configuración controlada el overhead propio mide **0,40 % de
+  CPU y 13,4 MiB de RAM**; arneses de verificación en `scripts/` (pty
+  end-to-end, medición de rendimiento y estabilidad prolongada).
 
 | Área | Estado |
 |------|--------|
@@ -38,11 +44,11 @@ fmt en verde.
 | CLI (`--config`, `--interval`, `--no-history`) | ✅ Implementado |
 | Configuración TOML con rutas XDG y auto-creación | ✅ Implementado |
 | Sistema de eventos (canal acotado, *latest-wins*) | ✅ Implementado |
-| Recolector de **CPU** real (`/proc/stat`, `/proc/loadavg`, `/proc/cpuinfo`) | ✅ Datos reales |
+| Recolector de **CPU** real (`/proc/stat`, `/proc/loadavg`, `/proc/cpuinfo`, `/proc/uptime` + hwmon) | ✅ Datos reales |
 | Recolector de **memoria** real (`/proc/meminfo`) | ✅ Datos reales |
 | Recolector de **procesos** real (`sysinfo` + `/proc/PID/{stat,io,cgroup}`) | ✅ Datos reales |
 | Pantalla **Processes**: tabla ordenable, filtro vivo, detalle | ✅ Implementada |
-| Recolector de **almacenamiento** real (`statvfs` + `/proc/diskstats`) | ✅ Datos reales |
+| Recolector de **almacenamiento** real (`statvfs` + `/proc/diskstats` + tasas E/S) | ✅ Datos reales |
 | Pantalla **Storage**: tabla de filesystems + analizador de directorios | ✅ Implementada |
 | Recolector de **red** real (`/proc/net/dev` + `/proc/net/{tcp,tcp6,udp,udp6}` + sysfs) | ✅ Datos reales |
 | Pantalla **Network**: interfaces con tráfico + conexiones TCP/UDP | ✅ Implementada |
@@ -294,8 +300,12 @@ fijo por relevancia: establecidas → escuchando → resto de TCP → UDP.
 
 ### Pantallas
 
-1. **Overview** — resumen de CPU (uso global, rejilla por núcleo, frecuencia,
-   load average) y memoria (RAM, swap, caché). *Datos reales en 0.1.*
+1. **Overview** — dashboard estilo btop: CPU (uso global, rejilla por núcleo,
+   frecuencia, load average, **uptime y temperatura**) y memoria (RAM, swap,
+   caché) arriba, con mini-paneles de **Red** (tasas + sparklines), **Disco**
+   (uso por filesystem + E/S), **GPU** (uso/VRAM/temperatura) y **Top
+   procesos**; layout adaptativo en tres niveles. *Datos reales en 0.1;
+   rediseño btop en 0.9.*
 2. **Processes** — tabla real de procesos: PID, usuario, %CPU (modo Irix:
    100 % = 1 núcleo), RAM, tasas de E/S de disco, estado y cmdline; orden,
    búsqueda y línea de detalle con el contenedor del proceso. *Datos reales en
@@ -474,11 +484,15 @@ usuario en un estado roto.
   de alertas y tendencias con sparklines, e historial persistente en SQLite
   (WAL, escritura por lotes desde tarea dedicada, retención configurable y
   `--no-history` con efecto real).
-- ✅ **Etapa 8 — Empaquetado y verificación** *(v0.8, este hito)*: Makefile
+- ✅ **Etapa 8 — Empaquetado y verificación** *(v0.8)*: Makefile
   (`install`/`uninstall`/`dist`/`rpm`), página de manual groff, spec RPM
   construible con `rpmbuild` y tarball autónomo; arneses de verificación en
   `scripts/` (pty end-to-end, rendimiento, estabilidad) y verificación formal
   de los objetivos de la v1.0 (CPU, RAM, estabilidad).
+- ✅ **Post-v1.0 — Overview estilo btop** *(v0.9, este hito)*: rediseño de la
+  Overview (mini-paneles Red/Disco/GPU/Top procesos, uptime y temperatura de
+  CPU, tasas de E/S por disco, esquinas redondeadas, layout adaptativo en
+  tres niveles).
 
 ---
 
