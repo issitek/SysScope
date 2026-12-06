@@ -78,7 +78,7 @@ rpm: dist
 		--define "_topdir $(CURDIR)/packaging/rpm"
 	@echo "==> paquetes en packaging/rpm/RPMS/"
 
-# Verificación end-to-end del TUI en un pty (88 comprobaciones; el binario
+# Verificación end-to-end del TUI en un pty (99 comprobaciones; el binario
 # de debug debe estar compilado: `make debug`).
 verify:
 	python3 scripts/pty_verify.py

@@ -1,16 +1,19 @@
 //! GPU & AI — GPUs reales (Etapa 5) + cargas de IA (Etapa 6).
 //!
-//! Panel superior **GPU**: cada dispositivo con nombre comercial (NVML o
-//! `pci.ids`), fabricante, VRAM usada/total, utilización, temperatura y
-//! consumo — datos de `snapshot.gpus` (recolector NVML + DRM sysfs). Panel
-//! inferior **Cargas de IA**: procesos identificados como runtimes conocidos
-//! (llama.cpp, Ollama, vLLM, PyTorch, TensorRT) mediante firmas sobre
-//! `comm`/`cmdline` (`sysscope-ai`), con la asociación proceso↔GPU por
-//! descriptores abiertos y la VRAM por proceso (NVIDIA vía NVML) — datos de
-//! `snapshot.ai`. Esta pantalla nunca lee el sistema directamente.
+//! Pantalla estrella: **tarjetas por GPU** con nombre comercial (NVML o
+//! `pci.ids`), LED de actividad, gráfico braille de utilización en violeta
+//! (color de identidad para GPU), estadísticas (uso, temperatura, consumo) y
+//! barra degradada de VRAM — datos de `snapshot.gpus` (recolector NVML + DRM
+//! sysfs). Panel inferior **Cargas de IA**: procesos identificados como
+//! runtimes conocidos (llama.cpp, Ollama, vLLM, PyTorch, TensorRT) mediante
+//! firmas sobre `comm`/`cmdline` (`sysscope-ai`), con la asociación
+//! proceso↔GPU por descriptores abiertos y la VRAM por proceso (NVIDIA vía
+//! NVML) — datos de `snapshot.ai`. Esta pantalla nunca lee el sistema
+//! directamente.
 //!
-//! Las GPU son pocas y informativas: sin filtro ni selección (a diferencia
-//! de procesos/conexiones). `Tab` resalta el panel enfocado.
+//! Las tarjetas son de solo visualización (las GPU son pocas e informativas);
+//! `Tab` enfoca el panel de cargas de IA. Sin espacio para tarjetas, un
+//! fallback compacto muestra una fila por dispositivo.
 
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -23,77 +26,62 @@ use sysscope_core::models::{
 };
 
 use crate::app::App;
-use crate::components::{fit, fmt_bytes_compact, panel_block};
+use crate::components::{
+    draw_usage_bar, fit, fmt_bytes_compact, gpu_vendor_label, panel_block, render_series, NA,
+};
 use crate::layout;
 use crate::themes::Theme;
 
 /// Altura mínima del área para mostrar el panel de IA bajo el de GPUs.
 const MIN_HEIGHT_SPLIT: u16 = 10;
 
-/// Columnas de la tabla de GPUs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GCol {
-    Model,
-    Vendor,
-    Vram,
-    Util,
-    Temp,
-    Power,
-    Pci,
+/// Ancho mínimo por tarjeta (con borde) para el reparto lado a lado.
+const MIN_CARD_W: u16 = 26;
+
+/// Tope de altura del gráfico de utilización dentro de la tarjeta (las
+/// tarjetas crecen hasta ~17 filas útiles en terminales de 45 líneas).
+const MAX_CARD_GRAPH: u16 = 16;
+
+/// Reparto porcentual de las tarjetas: base igual y el residuo a la última
+/// (la suma es siempre 100; sin huecos ni desbordes). Función pura (testeable).
+pub fn gpu_card_ratios(n: usize) -> Vec<u8> {
+    let n = n.max(1);
+    let base = (100 / n) as u16;
+    let mut v = vec![base as u8; n];
+    let rem = 100 - base * n as u16;
+    v[n - 1] = (base + rem) as u8;
+    v
 }
 
-impl GCol {
-    fn title(&self) -> &'static str {
-        match self {
-            GCol::Model => "GPU",
-            GCol::Vendor => "FAB",
-            GCol::Vram => "VRAM",
-            GCol::Util => "UTIL",
-            GCol::Temp => "TEMP",
-            GCol::Power => "POT",
-            GCol::Pci => "PCI",
-        }
-    }
-
-    /// Ancho fijo en caracteres (0 para `Model`, que toma el resto).
-    fn width(&self) -> u16 {
-        match self {
-            GCol::Model => 0,
-            GCol::Vendor => 7,
-            GCol::Vram => 12,
-            GCol::Util => 5,
-            GCol::Temp => 5,
-            GCol::Power => 7,
-            GCol::Pci => 12,
-        }
-    }
-
-    /// `true` si los valores se alinean a la derecha.
-    fn right(&self) -> bool {
-        matches!(self, GCol::Vram | GCol::Util | GCol::Temp | GCol::Power)
-    }
+/// Textos de las estadísticas de una GPU (función pura, testeable): uso,
+/// temperatura y consumo. Lo no disponible es «N/A» (nunca un «0» falso).
+pub fn gpu_stat_texts(d: &GpuDeviceSnapshot) -> (String, String, String) {
+    let util = d
+        .utilization
+        .map(|u| format!("{u:.0}%"))
+        .unwrap_or_else(|| NA.to_string());
+    let temp = d
+        .temperature_c
+        .map(|t| format!("{t:.0}°C"))
+        .unwrap_or_else(|| NA.to_string());
+    let power = d
+        .power_watts
+        .map(|w| format!("{w:.1}W"))
+        .unwrap_or_else(|| NA.to_string());
+    (util, temp, power)
 }
 
-/// Selección de columnas según el ancho (la VRAM y la temperatura son las
-/// métricas que nunca se ocultan: son las que justifican mirar la pantalla).
-fn gpu_columns(width: u16) -> Vec<GCol> {
-    use GCol::*;
-    if width >= 80 {
-        vec![Model, Vendor, Vram, Util, Temp, Power, Pci]
-    } else if width >= 58 {
-        vec![Model, Vendor, Vram, Util, Temp, Power]
-    } else if width >= 34 {
-        vec![Model, Vram, Temp]
-    } else {
-        vec![Model]
+/// Texto de VRAM usada/total, o `None` si no hay dato (la tarjeta muestra
+/// «VRAM N/A» en gris).
+pub fn gpu_vram_text(d: &GpuDeviceSnapshot) -> Option<String> {
+    match (d.vram_used, d.vram_total) {
+        (Some(used), Some(total)) if total > 0 => Some(format!(
+            "{}/{}",
+            fmt_bytes_compact(used),
+            fmt_bytes_compact(total)
+        )),
+        _ => None,
     }
-}
-
-/// Ancho de la columna `Model`: resto menos fijas y separadores.
-fn model_width(cols: &[GCol], width: u16) -> u16 {
-    let fixed: u16 = cols.iter().map(|c| c.width()).sum();
-    let separators = cols.len().saturating_sub(1) as u16;
-    width.saturating_sub(fixed + separators)
 }
 
 /// Recuento por fabricante para la línea de estado (solo los presentes,
@@ -128,7 +116,8 @@ pub fn vendor_breakdown(devices: &[GpuDeviceSnapshot]) -> Vec<(&'static str, usi
 }
 
 pub fn render(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &App) {
-    // Distribución adaptativa: GPUs arriba (55 %) y panel de IA abajo (45 %).
+    // Distribución adaptativa: tarjetas de GPU arriba (55 %) y panel de IA
+    // abajo (45 %).
     let (gpu_area, ai_area) = if area.height < MIN_HEIGHT_SPLIT {
         (area, None)
     } else {
@@ -136,20 +125,21 @@ pub fn render(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &Ap
         (parts[0], Some(parts[1]))
     };
 
-    render_gpus(frame, gpu_area, snapshot, app, app.focused_panel == 0);
+    render_gpus(frame, gpu_area, snapshot, app);
     if let Some(a) = ai_area {
-        render_ai_workloads(frame, a, snapshot, app, app.focused_panel == 1);
+        render_ai_workloads(frame, a, snapshot, app, app.focused_panel == 0);
     }
 }
 
-/// Panel de GPUs: estado, cabecera y una fila por dispositivo.
-fn render_gpus(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &App, focused: bool) {
+/// Panel de GPUs: línea de estado + tarjetas (o fallback compacto). Las
+/// tarjetas son de solo visualización: `Tab` enfoca el panel de IA.
+fn render_gpus(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &App) {
     let theme = &app.theme;
-    let block = panel_block("GPU", theme, focused);
+    let block = panel_block("GPU", theme, false);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    // Terminal demasiado pequeña para una tabla útil: solo el borde.
+    // Terminal demasiado pequeña para un panel útil: solo el borde.
     if inner.width < 20 || inner.height < 3 {
         return;
     }
@@ -160,43 +150,227 @@ fn render_gpus(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &A
         return;
     }
 
-    let cols = gpu_columns(inner.width);
-    let model_w = model_width(&cols, inner.width);
-
-    // Bloque fijo: estado + cabecera (mismo patrón que la pantalla de red).
+    // Línea de estado fija: recuento y desglose por fabricante.
     frame.render_widget(
-        Paragraph::new(vec![
-            status_line(gpus, theme),
-            header_line(&cols, model_w, theme),
-        ]),
+        Paragraph::new(status_line(gpus, theme)),
         Rect {
             x: inner.x,
             y: inner.y,
             width: inner.width,
-            height: 2,
+            height: 1,
+        },
+    );
+    let cards_area = Rect {
+        x: inner.x,
+        y: inner.y + 1,
+        width: inner.width,
+        height: inner.height - 1,
+    };
+
+    if gpus.devices.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                fit("Sin GPU detectadas", cards_area.width as usize, false),
+                Style::default().fg(theme.dim),
+            ))),
+            cards_area,
+        );
+        return;
+    }
+
+    let n = gpus.devices.len();
+    if cards_area.height < 3 || cards_area.width < n as u16 * MIN_CARD_W {
+        // Sin espacio para tarjetas legibles: una fila compacta por dispositivo.
+        render_gpu_fallback(frame, cards_area, gpus, app);
+        return;
+    }
+    let cards = layout::split_horizontal(cards_area, &gpu_card_ratios(n));
+    for (i, card) in cards.iter().enumerate().take(n) {
+        render_gpu_card(frame, *card, &gpus.devices[i], app, i);
+    }
+}
+
+/// Tarjeta de una GPU: LED de actividad + nombre, gráfico braille de
+/// utilización (violeta, escala 0–100 %), estadísticas y barra degradada de
+/// VRAM ancladas abajo. El gráfico crece con la tarjeta (tope
+/// [`MAX_CARD_GRAPH`]).
+fn render_gpu_card(frame: &mut Frame, area: Rect, d: &GpuDeviceSnapshot, app: &App, index: usize) {
+    let theme = &app.theme;
+    let title = format!(
+        "GPU {} · {} · {}",
+        index + 1,
+        gpu_vendor_label(d.vendor),
+        d.id
+    );
+    let block = panel_block(&title, theme, false);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width < 10 || inner.height < 2 {
+        return;
+    }
+    let w = inner.width;
+
+    // Fila 0: LED de actividad + nombre comercial (violeta de identidad GPU).
+    let active = d.utilization.is_some_and(|u| u > 0.0);
+    let (led, led_color) = if active {
+        ("●", theme.secondary)
+    } else {
+        ("○", theme.faint)
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(led, Style::default().fg(led_color)),
+            Span::styled(
+                fit(&format!(" {}", d.name), w as usize, false),
+                Style::default().fg(theme.secondary),
+            ),
+        ])),
+        Rect {
+            x: inner.x,
+            y: inner.y,
+            width: inner.width,
+            height: 1,
         },
     );
 
-    let lines: Vec<Line<'static>> = if gpus.devices.is_empty() {
-        vec![Line::from(Span::styled(
-            fit("Sin GPUs detectadas", inner.width as usize, false),
-            Style::default().fg(theme.dim),
-        ))]
+    // Finales anclados abajo: estadísticas y barra de VRAM.
+    let with_bar = inner.height >= 3;
+    let stats_y = if with_bar {
+        inner.y + inner.height - 2
     } else {
-        gpus.devices
-            .iter()
-            .map(|d| gpu_row(d, &cols, model_w, theme))
-            .collect()
+        inner.y + inner.height - 1
     };
     frame.render_widget(
-        Paragraph::new(lines),
+        Paragraph::new(stats_line(d, app)),
         Rect {
             x: inner.x,
-            y: inner.y + 2,
+            y: stats_y,
             width: inner.width,
-            height: inner.height - 2,
+            height: 1,
         },
     );
+    if with_bar {
+        render_vram_bar(
+            frame,
+            d,
+            app,
+            Rect {
+                x: inner.x,
+                y: inner.y + inner.height - 1,
+                width: inner.width,
+                height: 1,
+            },
+        );
+    }
+
+    // Centro: gráfico braille de utilización (historial acotado por GPU).
+    let graph_h = stats_y.saturating_sub(inner.y + 1).min(MAX_CARD_GRAPH);
+    if graph_h > 0 {
+        let hist: Vec<u64> = app
+            .gpu_util_history
+            .get(&d.id)
+            .map(|h| h.iter().copied().collect())
+            .unwrap_or_default();
+        if !hist.is_empty() {
+            let lines = render_series(
+                app.graphics,
+                &hist,
+                w as usize,
+                graph_h as usize,
+                100,
+                Style::default().fg(theme.secondary),
+            );
+            frame.render_widget(
+                Paragraph::new(lines),
+                Rect {
+                    x: inner.x,
+                    y: inner.y + 1,
+                    width: inner.width,
+                    height: graph_h,
+                },
+            );
+        }
+    }
+}
+
+/// Línea de estadísticas: uso (rampa suavizada por EMA), temperatura
+/// (umbral semántico: ≥85 crítico, ≥70 aviso) y consumo. Ausente → «N/A»
+/// gris.
+fn stats_line(d: &GpuDeviceSnapshot, app: &App) -> Line<'static> {
+    let theme = &app.theme;
+    let (util, temp, power) = gpu_stat_texts(d);
+    let util_color = d
+        .utilization
+        .map(|u| theme.usage_gradient(app.color_value(&format!("gpu:{}", d.id), u)))
+        .unwrap_or(theme.dim);
+    let temp_color = match d.temperature_c {
+        Some(t) if t >= 85.0 => theme.critical,
+        Some(t) if t >= 70.0 => theme.warning,
+        Some(_) => theme.fg,
+        None => theme.dim,
+    };
+    let power_color = if d.power_watts.is_some() {
+        theme.fg
+    } else {
+        theme.dim
+    };
+    let dim = Style::default().fg(theme.dim);
+    Line::from(vec![
+        Span::styled(format!(" {util}"), Style::default().fg(util_color)),
+        Span::styled(" · ", dim),
+        Span::styled(temp, Style::default().fg(temp_color)),
+        Span::styled(" · ", dim),
+        Span::styled(power, Style::default().fg(power_color)),
+    ])
+}
+
+/// Barra degradada de VRAM con etiqueta; sin dato, «VRAM N/A» gris.
+fn render_vram_bar(frame: &mut Frame, d: &GpuDeviceSnapshot, app: &App, area: Rect) {
+    let theme = &app.theme;
+    if let (Some(used), Some(total)) = (d.vram_used, d.vram_total) {
+        if total > 0 {
+            let pct = (used as f32 / total as f32) * 100.0;
+            let label = match gpu_vram_text(d) {
+                Some(t) => format!("VRAM {t} ({pct:.0}%)"),
+                None => format!("VRAM ({pct:.0}%)"),
+            };
+            draw_usage_bar(frame, area, pct, label, theme);
+            return;
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!(" VRAM {NA}"),
+            Style::default().fg(theme.dim),
+        ))),
+        area,
+    );
+}
+
+/// Fallback compacto: una fila por dispositivo (nombre + estadísticas) cuando
+/// no hay espacio para tarjetas legibles.
+fn render_gpu_fallback(frame: &mut Frame, area: Rect, gpus: &GpuSnapshot, app: &App) {
+    let theme = &app.theme;
+    let lines: Vec<Line> = gpus
+        .devices
+        .iter()
+        .take(area.height as usize)
+        .map(|d| {
+            let (util, temp, power) = gpu_stat_texts(d);
+            let vram = gpu_vram_text(d).unwrap_or_else(|| NA.to_string());
+            Line::from(vec![
+                Span::styled(
+                    fit(&d.name, 22, false),
+                    Style::default().fg(theme.secondary),
+                ),
+                Span::styled(
+                    format!(" · {util} · {vram} · {temp} · {power}"),
+                    Style::default().fg(theme.fg),
+                ),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 /// Línea de estado: recuento y desglose por fabricante.
@@ -221,96 +395,6 @@ fn status_line(gpus: &GpuSnapshot, theme: &Theme) -> Line<'static> {
         ));
     }
     Line::from(spans)
-}
-
-/// Cabecera de la tabla.
-fn header_line(cols: &[GCol], model_w: u16, theme: &Theme) -> Line<'static> {
-    let mut spans = Vec::with_capacity(cols.len() * 2);
-    for (i, col) in cols.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::styled(" ", Style::default()));
-        }
-        let w = if *col == GCol::Model {
-            model_w as usize
-        } else {
-            col.width() as usize
-        };
-        spans.push(Span::styled(
-            fit(col.title(), w, col.right()),
-            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
-        ));
-    }
-    Line::from(spans)
-}
-
-/// Fila de un dispositivo GPU.
-fn gpu_row(d: &GpuDeviceSnapshot, cols: &[GCol], model_w: u16, theme: &Theme) -> Line<'static> {
-    let mut spans = Vec::with_capacity(cols.len() * 2);
-    for (i, col) in cols.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::raw(" "));
-        }
-        let w = if *col == GCol::Model {
-            model_w as usize
-        } else {
-            col.width() as usize
-        };
-        let (text, style) = gpu_cell(*col, d, theme);
-        spans.push(Span::styled(fit(&text, w, col.right()), style));
-    }
-    Line::from(spans)
-}
-
-/// Contenido y estilo de una celda.
-fn gpu_cell(col: GCol, d: &GpuDeviceSnapshot, theme: &Theme) -> (String, Style) {
-    let fg = Style::default().fg(theme.fg);
-    let dim = Style::default().fg(theme.dim);
-    match col {
-        GCol::Model => {
-            if d.status.is_available() {
-                (d.name.clone(), fg)
-            } else {
-                (format!("{} (sin datos)", d.name), dim)
-            }
-        }
-        GCol::Vendor => (
-            crate::components::gpu_vendor_label(d.vendor).to_string(),
-            dim,
-        ),
-        GCol::Vram => match (d.vram_used, d.vram_total) {
-            (Some(used), Some(total)) => (
-                format!("{}/{}", fmt_bytes_compact(used), fmt_bytes_compact(total)),
-                fg,
-            ),
-            (None, Some(total)) => (fmt_bytes_compact(total), fg),
-            _ => ("—".to_string(), dim),
-        },
-        GCol::Util => match d.utilization {
-            Some(u) => (
-                format!("{u:.0}%"),
-                Style::default().fg(theme.usage_color(u)),
-            ),
-            None => ("—".to_string(), dim),
-        },
-        GCol::Temp => match d.temperature_c {
-            Some(t) => {
-                let color = if t >= 85.0 {
-                    theme.critical
-                } else if t >= 70.0 {
-                    theme.warning
-                } else {
-                    theme.fg
-                };
-                (format!("{t:.0}°C"), Style::default().fg(color))
-            }
-            None => ("—".to_string(), dim),
-        },
-        GCol::Power => match d.power_watts {
-            Some(w) => (format!("{w:.1}W"), fg),
-            None => ("—".to_string(), dim),
-        },
-        GCol::Pci => (d.id.clone(), dim),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -408,10 +492,10 @@ fn ai_flex_width(cols: &[AICol], width: u16) -> u16 {
 
 /// Datos de visualización de una carga: nombre de la GPU (unión por BDF con
 /// el snapshot), VRAM del proceso (NVIDIA vía NVML) y si el dispositivo se
-/// encontró. Unión pura (testeable): sin GPU conocida, guion largo honesto.
+/// encontró. Unión pura (testeable): sin GPU conocida, «N/A» honesto.
 pub fn gpu_display(w: &AiWorkload, gpus: &GpuSnapshot) -> (String, Option<u64>, bool) {
     let Some(bdf) = &w.gpu else {
-        return ("—".to_string(), None, false);
+        return (NA.to_string(), None, false);
     };
     match gpus.devices.iter().find(|d| &d.id == bdf) {
         Some(d) => {
@@ -455,7 +539,7 @@ fn render_ai_workloads(
     let cols = ai_columns(inner.width);
     let flex_w = ai_flex_width(&cols, inner.width);
 
-    // Bloque fijo: estado + cabecera (mismo patrón que el panel de GPU).
+    // Bloque fijo: estado + cabecera.
     frame.render_widget(
         Paragraph::new(vec![
             ai_status_line(ai, theme),
@@ -590,7 +674,7 @@ fn ai_cell(
         AICol::Gpu => (gpu_text.to_string(), if gpu_known { fg } else { dim }),
         AICol::Vram => match vram {
             Some(m) => (fmt_bytes_compact(m), fg),
-            None => ("—".to_string(), dim),
+            None => (NA.to_string(), dim),
         },
         AICol::Cont => match &load.container {
             // La etiqueta llega como `<runtime>:<id>` (p. ej.
@@ -601,7 +685,7 @@ fn ai_cell(
                 c.split_once(':').map(|(_, id)| id).unwrap_or(c).to_string(),
                 dim,
             ),
-            None => ("—".to_string(), dim),
+            None => (NA.to_string(), dim),
         },
     }
 }
@@ -652,39 +736,40 @@ mod tests {
     }
 
     #[test]
-    fn las_columnas_se_adaptan_al_ancho() {
-        assert_eq!(gpu_columns(100).len(), 7);
-        assert_eq!(gpu_columns(70).len(), 6);
-        assert_eq!(gpu_columns(40).len(), 3);
-        assert_eq!(gpu_columns(20).len(), 1);
-        // El ancho del modelo nunca paniquea en anchos raros.
-        let cols = gpu_columns(20);
-        let w = model_width(&cols, 20);
-        assert!(w <= 20);
-        let tiny = gpu_columns(18);
-        assert!(model_width(&tiny, 18) <= 18);
+    fn las_tarjetas_se_reparten_el_ancho_exacto() {
+        // Suma siempre 100 (sin huecos) para 1..=8 tarjetas.
+        for n in 1..=8 {
+            let ratios = gpu_card_ratios(n);
+            assert_eq!(ratios.len(), n);
+            let sum: u16 = ratios.iter().map(|&r| r as u16).sum();
+            assert_eq!(sum, 100, "n={n}");
+            // Ninguna tarjeta por debajo del mínimo legible con el reparto.
+            assert!(ratios.iter().all(|&r| r >= 12), "n={n}");
+        }
+        // n=0 se comporta como 1 (nunca paniquea).
+        assert_eq!(gpu_card_ratios(0), vec![100]);
     }
 
     #[test]
-    fn las_celdas_formatean_valores_reales() {
+    fn las_estadisticas_formatean_valores_reales() {
         let d = gpu(GpuVendor::Nvidia, "Tesla P100-PCIE-16GB");
-        let (vram, _) = gpu_cell(GCol::Vram, &d, &crate::themes::DARK);
-        assert_eq!(vram, "1.0G/2.0G");
-        let (temp, _) = gpu_cell(GCol::Temp, &d, &crate::themes::DARK);
-        assert_eq!(temp, "55°C");
-        let (power, _) = gpu_cell(GCol::Power, &d, &crate::themes::DARK);
-        assert_eq!(power, "12.5W");
-        let (util, _) = gpu_cell(GCol::Util, &d, &crate::themes::DARK);
+        let (util, temp, power) = gpu_stat_texts(&d);
         assert_eq!(util, "42%");
-        // Métricas ausentes: guion largo (nunca un «0» engañoso).
+        assert_eq!(temp, "55°C");
+        assert_eq!(power, "12.5W");
+        assert_eq!(gpu_vram_text(&d).as_deref(), Some("1.0G/2.0G"));
+        // Métricas ausentes: «N/A» (nunca un «0» engañoso).
         let mut sin_datos = gpu(GpuVendor::Amd, "x");
         sin_datos.vram_total = None;
         sin_datos.vram_used = None;
         sin_datos.temperature_c = None;
-        let (v, _) = gpu_cell(GCol::Vram, &sin_datos, &crate::themes::DARK);
-        assert_eq!(v, "—");
-        let (t, _) = gpu_cell(GCol::Temp, &sin_datos, &crate::themes::DARK);
-        assert_eq!(t, "—");
+        sin_datos.utilization = None;
+        sin_datos.power_watts = None;
+        let (util, temp, power) = gpu_stat_texts(&sin_datos);
+        assert_eq!(util, "N/A");
+        assert_eq!(temp, "N/A");
+        assert_eq!(power, "N/A");
+        assert_eq!(gpu_vram_text(&sin_datos), None);
     }
 
     // --- Panel de cargas de IA (Etapa 6) -----------------------------------
@@ -766,10 +851,10 @@ mod tests {
         assert_eq!(text, "0000:99:00.0");
         assert_eq!(vram, None);
         assert!(!known);
-        // Sin asociación: guion largo.
+        // Sin asociación: «N/A» honesto.
         let w = carga(1, RuntimeKind::Pytorch, None);
         let (text, vram, known) = gpu_display(&w, &gpus);
-        assert_eq!(text, "—");
+        assert_eq!(text, "N/A");
         assert_eq!(vram, None);
         assert!(!known);
     }
@@ -792,11 +877,11 @@ mod tests {
         let mut sin_cont = w.clone();
         sin_cont.container = None;
         let (cont, _) = ai_cell(AICol::Cont, &sin_cont, "", None, false, theme);
-        assert_eq!(cont, "—");
+        assert_eq!(cont, "N/A");
         let (vram, _) = ai_cell(AICol::Vram, &w, "", Some(8 << 30), true, theme);
         assert_eq!(vram, "8.0G");
         let (vram, _) = ai_cell(AICol::Vram, &w, "", None, false, theme);
-        assert_eq!(vram, "—");
+        assert_eq!(vram, "N/A");
         let (pid, _) = ai_cell(AICol::Pid, &w, "", None, false, theme);
         assert_eq!(pid, "4242");
         // La fila entera se construye sin pánico en todos los niveles.

@@ -67,8 +67,19 @@ enabled = true
 interval_ms = 1000
 
 [ui]
-# Tema visual. Actualmente solo "dark".
+# Tema visual: "dark" (256 colores, identidad Cyber Operations) o "mono"
+# (escalas de grises). La variable de entorno NO_COLOR también fuerza "mono".
 theme = "dark"
+
+# Estilo de los gráficos temporales: "braille" (alta densidad, requiere
+# fuente con caracteres braille), "blocks" (bloques Unicode ▁▂▃) o "ascii"
+# (máxima compatibilidad). Un valor desconocido usa "braille".
+graphics = "braille"
+
+# Suavizado visual del color de las barras (media móvil exponencial): evita
+# saltos de verde a rojo por variaciones momentáneas. Solo afecta al color;
+# los valores medidos y mostrados nunca se alteran.
+color_smoothing = true
 
 [logging]
 # Nivel de tracing: error, warn, info, debug, trace.

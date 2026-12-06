@@ -1,29 +1,33 @@
-//! Overview — dashboard estilo btop: CPU, memoria y mini-paneles vivos.
+//! Overview — resumen ejecutivo: CPU, memoria, red, disco, GPU y top de
+//! procesos con la identidad visual «Cyber Operations».
 //!
 //! Layout adaptativo en tres niveles ([`tier_for`]): **Full** (CPU|MEM,
 //! NET|DISK|GPU y top de procesos), **Medium** (igual sin la fila de top de
 //! procesos) y **Small** (solo CPU y memoria apiladas). Los mini-paneles son
 //! de solo visualización: no participan en el foco de Tab (`panel_count` = 2).
 //!
-//! Todos los datos vienen del snapshot compuesto (cero lecturas extra en la
-//! UI); cada panel refleja el estado honesto de su métrica y las barras se
-//! colorean por umbral como en btop.
+//! Elementos visuales: barras de degradado por celda para las magnitudes,
+//! gráficos braille con línea base y escala (0–100 % en CPU/MEM; auto-escala
+//! con leyenda en Red), violeta de identidad para GPU y micrográficos de CPU
+//! en el top de procesos. Con alertas críticas activas, una banda contextual
+//! de una línea ocupa la fila superior: resaltar, no decorar.
 
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use sysscope_core::models::{
-    FileSystemSnapshot, GpuDeviceSnapshot, MemorySnapshot, NetworkSnapshot, ProcessInfo,
-    SystemSnapshot,
+    Alert, AlertSeverity, AlertState, FileSystemSnapshot, GpuDeviceSnapshot, MemorySnapshot,
+    NetworkSnapshot, ProcessInfo, SystemSnapshot,
 };
 
 use crate::app::App;
 use crate::components::{
-    draw_cores_grid, draw_gauge, fit, fmt_bytes, fmt_bytes_compact, fmt_rate, fmt_uptime,
-    panel_block, render_status_message, sparkline_string, usage_bar_spans,
+    draw_cores_grid, draw_usage_bar, fit, fmt_bytes, fmt_bytes_compact, fmt_rate, fmt_uptime,
+    panel_block, render_baseline, render_series, render_status_message, sparkline_string,
+    usage_bar_spans, NA,
 };
 use crate::layout;
 use crate::themes::Theme;
@@ -61,11 +65,50 @@ pub fn tier_for(width: u16, height: u16) -> OverviewTier {
     }
 }
 
-/// Renderiza la Overview según el nivel adaptativo.
+/// Alertas críticas activas (para la banda contextual de la Overview).
+fn active_criticals(snapshot: &SystemSnapshot) -> Vec<&Alert> {
+    snapshot
+        .alerts
+        .iter()
+        .filter(|a| a.severity == AlertSeverity::Critical && a.state == AlertState::Active)
+        .collect()
+}
+
+/// Banda contextual de alertas críticas: una sola línea en rojo sobre fondo
+/// rojo oscuro. Elegante y siempre visible: no pinta la pantalla de rojo.
+fn render_alert_banner(frame: &mut Frame, area: Rect, criticals: &[&Alert], app: &App) {
+    let theme = &app.theme;
+    let mut text = String::from("⚠ CRÍTICO");
+    for a in criticals {
+        text.push_str(&format!(" · {}: {}", a.title, a.message));
+    }
+    let line = Line::from(Span::styled(
+        fit(&text, area.width as usize, false),
+        Style::default()
+            .fg(theme.critical)
+            // Rojo oscuro de fondo (52): alerta presente sin neón.
+            .bg(Color::Indexed(52))
+            .add_modifier(Modifier::BOLD),
+    ));
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+/// Renderiza la Overview según el nivel adaptativo. Si hay alertas críticas
+/// activas, una banda de una línea ocupa la fila superior del cuerpo.
 pub fn render(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &App) {
-    match tier_for(area.width, area.height) {
+    let criticals = active_criticals(snapshot);
+    let (body, banner_area) = if criticals.is_empty() {
+        (area, None)
+    } else {
+        let rects = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(area);
+        (rects[1], Some(rects[0]))
+    };
+    if let Some(area) = banner_area {
+        render_alert_banner(frame, area, &criticals, app);
+    }
+    match tier_for(body.width, body.height) {
         OverviewTier::Full => {
-            let rows = layout::split_vertical(area, &[46, 30, 24]);
+            let rows = layout::split_vertical(body, &[46, 30, 24]);
             let top = layout::split_horizontal(rows[0], &[62, 38]);
             render_cpu(frame, top[0], snapshot, app, app.focused_panel == 0);
             render_memory(frame, top[1], snapshot, app, app.focused_panel == 1);
@@ -76,7 +119,7 @@ pub fn render(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &Ap
             render_top_mini(frame, rows[2], snapshot, app);
         }
         OverviewTier::Medium => {
-            let rows = layout::split_vertical(area, &[56, 44]);
+            let rows = layout::split_vertical(body, &[56, 44]);
             let top = layout::split_horizontal(rows[0], &[62, 38]);
             render_cpu(frame, top[0], snapshot, app, app.focused_panel == 0);
             render_memory(frame, top[1], snapshot, app, app.focused_panel == 1);
@@ -86,7 +129,7 @@ pub fn render(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &Ap
             render_gpu_mini(frame, mid[2], snapshot, app);
         }
         OverviewTier::Small => {
-            let panels = layout::split_vertical(area, &[58, 42]);
+            let panels = layout::split_vertical(body, &[58, 42]);
             render_cpu(frame, panels[0], snapshot, app, app.focused_panel == 0);
             render_memory(frame, panels[1], snapshot, app, app.focused_panel == 1);
         }
@@ -94,7 +137,7 @@ pub fn render(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &Ap
 }
 
 // ---------------------------------------------------------------------------
-// Panel CPU (gauge + topología + rejilla por núcleo + uptime/temp + sparkline)
+// Panel CPU (barra degradada + topología + rejilla por núcleo + braille)
 // ---------------------------------------------------------------------------
 
 fn render_cpu(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &App, focused: bool) {
@@ -109,15 +152,21 @@ fn render_cpu(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &Ap
         return;
     }
 
+    // Altura del gráfico braille: crece con el panel (2 filas a 120×30,
+    // 3 a 160×45). Escala fija 0–100 %: la barra de arriba la hace legible.
+    // La rejilla por núcleo es la que absorbe el espacio sobrante: el
+    // gráfico queda pegado a su línea base (geometría determinista).
+    let graph_h = (inner.height / 5).clamp(1, 3);
     let rows = Layout::vertical([
-        Constraint::Length(1), // gauge de uso global
-        Constraint::Length(1), // topología / carga / frecuencia / uptime / temp
-        Constraint::Min(1),    // rejilla por núcleo
-        Constraint::Length(1), // sparkline de historial
+        Constraint::Length(1),       // barra de uso con degradado + etiqueta
+        Constraint::Length(1),       // topología / carga / frecuencia / uptime / temp
+        Constraint::Min(1),          // rejilla por núcleo (absorbe el sobrante)
+        Constraint::Length(graph_h), // historial braille (escala 0–100 %)
+        Constraint::Length(1),       // línea base
     ])
     .split(inner);
 
-    draw_gauge(
+    draw_usage_bar(
         frame,
         rows[0],
         cpu.total_usage,
@@ -153,19 +202,22 @@ fn render_cpu(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &Ap
     draw_cores_grid(frame, rows[2], &cpu.cores, theme);
 
     if !app.cpu_history.is_empty() {
-        let spark = sparkline_string(&app.cpu_history, 100);
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(" CPU ", Style::default().fg(theme.dim)),
-                Span::styled(spark, Style::default().fg(theme.accent)),
-            ])),
-            rows[3],
+        // Verde esmeralda: actividad normal (identidad funcional).
+        let lines = render_series(
+            app.graphics,
+            &app.cpu_history,
+            inner.width as usize,
+            graph_h as usize,
+            100,
+            Style::default().fg(theme.ok),
         );
+        frame.render_widget(Paragraph::new(lines), rows[3]);
     }
+    render_baseline(frame, rows[4], theme);
 }
 
 // ---------------------------------------------------------------------------
-// Panel Memoria (gauge RAM + detalles + swap + sparkline)
+// Panel Memoria (barra RAM degradada + detalles + swap + braille)
 // ---------------------------------------------------------------------------
 
 fn render_memory(
@@ -186,16 +238,22 @@ fn render_memory(
         return;
     }
 
+    // Escala fija 0–100 % (la barra lleva el valor absoluto encima). El
+    // hueco flexible absorbe el espacio sobrante: el gráfico queda siempre
+    // pegado a su línea base (geometría determinista).
+    let graph_h = if inner.height >= 16 { 3 } else { 2 };
     let rows = Layout::vertical([
-        Constraint::Length(1), // gauge de RAM
-        Constraint::Length(1), // disponible / caché / buffers
-        Constraint::Length(1), // gauge de swap
-        Constraint::Min(1),    // sparkline de historial
+        Constraint::Length(1),       // barra de RAM
+        Constraint::Length(1),       // disponible / caché / buffers
+        Constraint::Length(1),       // barra de swap
+        Constraint::Min(1),          // hueco (absorbe el sobrante)
+        Constraint::Length(graph_h), // historial braille
+        Constraint::Length(1),       // línea base
     ])
     .split(inner);
 
     let used_pct = mem.usage_percent();
-    draw_gauge(
+    draw_usage_bar(
         frame,
         rows[0],
         used_pct,
@@ -227,18 +285,21 @@ fn render_memory(
             mem.swap_percent()
         )
     };
-    draw_gauge(frame, rows[2], mem.swap_percent(), swap_label, theme);
+    draw_usage_bar(frame, rows[2], mem.swap_percent(), swap_label, theme);
 
     if !app.mem_history.is_empty() {
-        let spark = sparkline_string(&app.mem_history, 100);
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(" RAM ", Style::default().fg(theme.dim)),
-                Span::styled(spark, Style::default().fg(theme.accent)),
-            ])),
-            rows[3],
+        // Cian de identidad: memoria como serie principal del panel.
+        let lines = render_series(
+            app.graphics,
+            &app.mem_history,
+            inner.width as usize,
+            graph_h as usize,
+            100,
+            Style::default().fg(theme.accent),
         );
+        frame.render_widget(Paragraph::new(lines), rows[4]);
     }
+    render_baseline(frame, rows[5], theme);
 }
 
 /// Línea de detalles de memoria adaptada al ancho del panel: completa →
@@ -272,12 +333,12 @@ pub fn memory_detail(mem: &MemorySnapshot, width: usize) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Mini-panel Red (tasas agregadas + sparklines + recuentos)
+// Mini-panel Red (doble serie RX/TX sobre escala común + recuentos)
 // ---------------------------------------------------------------------------
 
 /// Tasa agregada (bytes/segundo) de las interfaces activas, sumando RX y TX
 /// por separado. `None` si ninguna interfaz up tiene tasa medible (p. ej. en
-/// la primera muestra del recolector): la UI muestra «—» en vez de un «0»
+/// la primera muestra del recolector): la UI muestra «N/A» en vez de un «0»
 /// engañoso. Las interfaces virtuales cuentan: su tráfico es real.
 pub fn aggregate_net_rates(network: &NetworkSnapshot) -> Option<(f64, f64)> {
     let mut rx = 0.0;
@@ -299,7 +360,7 @@ pub fn aggregate_net_rates(network: &NetworkSnapshot) -> Option<(f64, f64)> {
     measurable.then_some((rx, tx))
 }
 
-/// Escala automática de las sparklines de red (estilo `net_auto` de btop):
+/// Escala automática de las gráficas de red (estilo `net_auto` de btop):
 /// el máximo de ambas series con suelo de 10 KiB/s para que el reposo no
 /// sature el gráfico con ruido.
 pub fn net_scale(rx: &[u64], tx: &[u64]) -> u64 {
@@ -323,65 +384,72 @@ fn render_net_mini(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app
         return;
     }
 
+    // Dos series apiladas (RX cian / TX violeta) sobre la MISMA escala, con
+    // leyenda, valores actuales y máximo visible en la fila superior. El
+    // hueco flexible absorbe el sobrante: las series quedan pegadas a su
+    // línea base (alturas simétricas y deterministas).
+    let graph_h = (inner.height.saturating_sub(3) / 2).clamp(1, 3);
     let rows = Layout::vertical([
-        Constraint::Length(1), // ↓ RX  ↑ TX
-        Constraint::Length(1), // sparkline RX
-        Constraint::Length(1), // sparkline TX
-        Constraint::Min(1),    // interfaces · conexiones
+        Constraint::Length(1),       // leyenda: ↓ RX · ↑ TX · máx
+        Constraint::Length(graph_h), // serie RX (cian)
+        Constraint::Length(graph_h), // serie TX (violeta)
+        Constraint::Min(1),          // hueco (absorbe el sobrante)
+        Constraint::Length(1),       // línea base
+        Constraint::Length(1),       // interfaces · conexiones
     ])
     .split(inner);
 
-    let rates = match aggregate_net_rates(net) {
-        Some((rx, tx)) => format!("↓ {}   ↑ {}", fmt_rate(rx), fmt_rate(tx)),
-        None => "↓ —   ↑ —".to_string(),
-    };
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            rates,
-            Style::default().fg(theme.fg),
-        ))),
-        rows[0],
-    );
-
     let scale = net_scale(&app.net_rx_history, &app.net_tx_history);
-    if !app.net_rx_history.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("RX ", Style::default().fg(theme.dim)),
-                Span::styled(
-                    sparkline_string(&app.net_rx_history, scale),
-                    Style::default().fg(theme.accent),
-                ),
-            ])),
-            rows[1],
-        );
+    let dim = Style::default().fg(theme.dim);
+    let mut legend: Vec<Span> = vec![Span::styled("↓ ", Style::default().fg(theme.rx))];
+    match aggregate_net_rates(net) {
+        Some((rx, tx)) => {
+            legend.push(Span::styled(fmt_rate(rx), Style::default().fg(theme.fg)));
+            legend.push(Span::styled("  ↑ ", Style::default().fg(theme.tx)));
+            legend.push(Span::styled(fmt_rate(tx), Style::default().fg(theme.fg)));
+        }
+        None => {
+            // Sin tasa medible todavía: «N/A» gris, nunca un «0» engañoso.
+            legend.push(Span::styled(NA, dim));
+            legend.push(Span::styled("  ↑ ", Style::default().fg(theme.tx)));
+            legend.push(Span::styled(NA, dim));
+        }
     }
-    if !app.net_tx_history.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("TX ", Style::default().fg(theme.dim)),
-                Span::styled(
-                    sparkline_string(&app.net_tx_history, scale),
-                    Style::default().fg(theme.accent),
-                ),
-            ])),
-            rows[2],
-        );
-    }
+    legend.push(Span::styled(
+        format!(" · máx {}", fmt_rate(scale as f64)),
+        dim,
+    ));
+    frame.render_widget(Paragraph::new(Line::from(legend)), rows[0]);
+
+    let rx_style = Style::default().fg(theme.rx);
+    let tx_style = Style::default().fg(theme.tx);
+    let rx_lines = render_series(
+        app.graphics,
+        &app.net_rx_history,
+        inner.width as usize,
+        graph_h as usize,
+        scale,
+        rx_style,
+    );
+    frame.render_widget(Paragraph::new(rx_lines), rows[1]);
+    let tx_lines = render_series(
+        app.graphics,
+        &app.net_tx_history,
+        inner.width as usize,
+        graph_h as usize,
+        scale,
+        tx_style,
+    );
+    frame.render_widget(Paragraph::new(tx_lines), rows[2]);
+    render_baseline(frame, rows[4], theme);
 
     let up = net.interfaces.iter().filter(|i| i.is_up).count();
     let info = format!("{up} interfaces · {} conexiones", net.connections.len());
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            info,
-            Style::default().fg(theme.dim),
-        ))),
-        rows[3],
-    );
+    frame.render_widget(Paragraph::new(Line::from(Span::styled(info, dim))), rows[5]);
 }
 
 // ---------------------------------------------------------------------------
-// Mini-panel Disco (uso por filesystem + E/S agregada)
+// Mini-panel Disco (uso por filesystem con degradado + E/S agregada)
 // ---------------------------------------------------------------------------
 
 fn render_disk_mini(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &App) {
@@ -418,7 +486,12 @@ fn render_disk_mini(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, ap
         .filesystems
         .iter()
         .take(max_rows)
-        .map(|fs| disk_line(fs, inner.width as usize, theme))
+        .map(|fs| {
+            // El % se pinta con el valor suavizado (EMA): sin saltos de
+            // color por variaciones momentáneas. La medición no se altera.
+            let smooth = app.color_value(&format!("disk:{}", fs.mount_point), fs.usage_percent);
+            disk_line(fs, inner.width as usize, theme, smooth)
+        })
         .collect();
     if has_io {
         lines.push(Line::from(vec![
@@ -432,8 +505,15 @@ fn render_disk_mini(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, ap
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Fila de un filesystem: montaje(8) + barra coloreada + % + usado/total.
-fn disk_line(fs: &FileSystemSnapshot, width: usize, theme: &Theme) -> Line<'static> {
+/// Fila de un filesystem: montaje(8) + barra degradada + % + usado/total.
+/// `smooth_pct` es el uso suavizado (EMA) que tiñe el porcentaje; la barra
+/// y los bytes reflejan siempre la medición real.
+fn disk_line(
+    fs: &FileSystemSnapshot,
+    width: usize,
+    theme: &Theme,
+    smooth_pct: f32,
+) -> Line<'static> {
     let size = format!(
         "{}/{}",
         fmt_bytes_compact(fs.used),
@@ -455,7 +535,7 @@ fn disk_line(fs: &FileSystemSnapshot, width: usize, theme: &Theme) -> Line<'stat
     }
     spans.push(Span::styled(
         pct,
-        Style::default().fg(theme.usage_color(fs.usage_percent)),
+        Style::default().fg(theme.usage_gradient(smooth_pct)),
     ));
     spans.push(Span::raw(" "));
     spans.push(Span::styled(size, Style::default().fg(theme.dim)));
@@ -502,33 +582,33 @@ fn render_gpu_mini(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Dos líneas por dispositivo: nombre completo y estadísticas
-/// (uso · VRAM usada/total · temperatura). Lo no disponible se muestra
-/// como «—» (nunca un «0» engañoso).
+/// Dos líneas por dispositivo: nombre completo (violeta de identidad GPU) y
+/// estadísticas (uso · VRAM usada/total · temperatura). Lo no disponible se
+/// muestra como «N/A» gris (nunca un «0» engañoso).
 fn gpu_lines(d: &GpuDeviceSnapshot, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let util = match d.utilization {
         Some(u) => format!("{:.0}%", u),
-        None => "—".to_string(),
+        None => NA.to_string(),
     };
     let vram = match (d.vram_used, d.vram_total) {
         (Some(used), Some(total)) if total > 0 => {
             format!("{}/{}", fmt_bytes_compact(used), fmt_bytes_compact(total))
         }
-        _ => "—".to_string(),
+        _ => NA.to_string(),
     };
     let temp = match d.temperature_c {
         Some(t) => format!("{:.0}°C", t),
-        None => "—".to_string(),
+        None => NA.to_string(),
     };
     let stats = format!("{util} · {vram} · {temp}");
     let stats_color = match d.utilization {
-        Some(u) => theme.usage_color(u),
+        Some(u) => theme.usage_gradient(u),
         None => theme.dim,
     };
     vec![
         Line::from(Span::styled(
             fit(&d.name, width, false),
-            Style::default().fg(theme.fg),
+            Style::default().fg(theme.secondary),
         )),
         Line::from(Span::styled(stats, Style::default().fg(stats_color))),
     ]
@@ -550,6 +630,10 @@ pub fn top_processes(processes: &[ProcessInfo], n: usize) -> Vec<&ProcessInfo> {
     sorted.truncate(n);
     sorted
 }
+
+/// Ancho del micrográfico de CPU del top de procesos (12 muestras ≈ 12 s,
+/// igual que `PROC_HIST_LEN` en `app.rs`).
+const TOP_MICRO_W: usize = 12;
 
 fn render_top_mini(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &App) {
     let theme = &app.theme;
@@ -577,15 +661,35 @@ fn render_top_mini(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app
     let top = top_processes(&procs.processes, max_rows);
     let width = inner.width as usize;
     let mut lines = vec![top_header_line(width, theme)];
-    lines.extend(top.iter().map(|p| top_line(p, width, theme)));
+    lines.extend(
+        top.iter()
+            .map(|p| top_line(p, width, theme, app.process_cpu_history.get(&p.pid))),
+    );
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Columnas fijas del top de procesos: PID(6) + NAME(flex) + CPU%(6) + RAM(7).
-fn top_line(p: &ProcessInfo, width: usize, theme: &Theme) -> Line<'static> {
-    let name_w = width.saturating_sub(6 + 1 + 6 + 1 + 7 + 2).max(4);
+/// Columnas fijas del top de procesos:
+/// PID(6) + NAME(flex) + micro(12) + CPU%(6) + RAM(7).
+fn top_line(
+    p: &ProcessInfo,
+    width: usize,
+    theme: &Theme,
+    hist: Option<&std::collections::VecDeque<u8>>,
+) -> Line<'static> {
+    let name_w = width
+        .saturating_sub(6 + 1 + TOP_MICRO_W + 1 + 6 + 1 + 7 + 2)
+        .max(4);
     let cpu = format!("{:>5.1}%", p.cpu_percent);
     let mem = fmt_bytes_compact(p.mem_bytes);
+    // Micrográfico de CPU (categoría C de la identidad: tablas y procesos).
+    let micro = match hist {
+        Some(h) if !h.is_empty() => {
+            let samples: Vec<u64> = h.iter().map(|&v| u64::from(v)).collect();
+            fit(&sparkline_string(&samples, 100), TOP_MICRO_W, false)
+        }
+        // Sin historia aún (primer tick): espacio neutro, nunca un dato falso.
+        _ => " ".repeat(TOP_MICRO_W),
+    };
     Line::from(vec![
         Span::styled(
             fit(&p.pid.to_string(), 6, true),
@@ -595,8 +699,13 @@ fn top_line(p: &ProcessInfo, width: usize, theme: &Theme) -> Line<'static> {
         Span::styled(fit(&p.name, name_w, false), Style::default().fg(theme.fg)),
         Span::raw(" "),
         Span::styled(
+            fit(&micro, TOP_MICRO_W, false),
+            Style::default().fg(theme.accent),
+        ),
+        Span::raw(" "),
+        Span::styled(
             fit(&cpu, 6, true),
-            Style::default().fg(theme.usage_color(p.cpu_percent)),
+            Style::default().fg(theme.usage_gradient(p.cpu_percent)),
         ),
         Span::raw(" "),
         Span::styled(fit(&mem, 7, true), Style::default().fg(theme.dim)),
@@ -604,11 +713,18 @@ fn top_line(p: &ProcessInfo, width: usize, theme: &Theme) -> Line<'static> {
 }
 
 fn top_header_line(width: usize, theme: &Theme) -> Line<'static> {
-    let name_w = width.saturating_sub(6 + 1 + 6 + 1 + 7 + 2).max(4);
+    let name_w = width
+        .saturating_sub(6 + 1 + TOP_MICRO_W + 1 + 6 + 1 + 7 + 2)
+        .max(4);
     Line::from(vec![
         Span::styled(fit("PID", 6, true), Style::default().fg(theme.dim)),
         Span::raw(" "),
         Span::styled(fit("NAME", name_w, false), Style::default().fg(theme.dim)),
+        Span::raw(" "),
+        Span::styled(
+            fit("CPU·12s", TOP_MICRO_W, false),
+            Style::default().fg(theme.dim),
+        ),
         Span::raw(" "),
         Span::styled(fit("CPU%", 6, true), Style::default().fg(theme.dim)),
         Span::raw(" "),

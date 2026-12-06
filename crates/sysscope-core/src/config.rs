@@ -199,14 +199,25 @@ pub fn expand_tilde(path: &str) -> PathBuf {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
-    /// Tema visual. Actualmente solo `"dark"`.
+    /// Tema visual: `"dark"` (256 colores) o `"mono"` (también forzado por
+    /// la variable de entorno `NO_COLOR`).
     pub theme: String,
+    /// Estilo de gráficos temporales: `"braille"` (alta densidad),
+    /// `"blocks"` (bloques Unicode) o `"ascii"` (máxima compatibilidad).
+    /// Un valor desconocido usa `"braille"`.
+    pub graphics: String,
+    /// Suavizado visual del color de las barras (EMA): evita saltos de
+    /// verde a rojo por variaciones momentáneas. No altera los valores
+    /// medidos, solo la decisión de color.
+    pub color_smoothing: bool,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: "dark".to_string(),
+            graphics: "braille".to_string(),
+            color_smoothing: true,
         }
     }
 }
@@ -338,6 +349,8 @@ mod tests {
         assert_eq!(config.history.sample_interval_ms, 5_000);
         assert_eq!(config.history.retention_days, 7);
         assert_eq!(config.ui.theme, "dark");
+        assert_eq!(config.ui.graphics, "braille");
+        assert!(config.ui.color_smoothing);
         assert_eq!(config.logging.level, "info");
     }
 
@@ -361,6 +374,8 @@ mod tests {
         assert_eq!(config.history.sample_interval_ms, 5_000);
         assert_eq!(config.history.retention_days, 7);
         assert_eq!(config.ui.theme, "dark");
+        assert_eq!(config.ui.graphics, "braille");
+        assert!(config.ui.color_smoothing);
         assert_eq!(config.logging.level, "info");
     }
 

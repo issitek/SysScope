@@ -18,7 +18,9 @@ use ratatui::Frame;
 use sysscope_core::models::{ProcessInfo, ProcessSort, SystemSnapshot};
 
 use crate::app::App;
-use crate::components::{fit, fmt_bytes_compact, fmt_rate, panel_block, render_status_message};
+use crate::components::{
+    fit, fmt_bytes_compact, fmt_rate, panel_block, render_status_message, sparkline_string,
+};
 use crate::themes::Theme;
 
 /// Altura del bloque fijo superior (línea de estado + cabecera de tabla).
@@ -30,6 +32,8 @@ enum Column {
     Pid,
     User,
     Cpu,
+    /// Micrográfico de CPU (12 muestras ≈ 12 s): solo en terminales anchas.
+    CpuHist,
     Mem,
     IoRead,
     IoWrite,
@@ -43,6 +47,7 @@ impl Column {
             Column::Pid => "PID",
             Column::User => "USER",
             Column::Cpu => "CPU%",
+            Column::CpuHist => "CPU·12s",
             Column::Mem => "MEM",
             Column::IoRead => "IO R",
             Column::IoWrite => "IO W",
@@ -58,6 +63,7 @@ impl Column {
             Column::Pid => 7,
             Column::User => 10,
             Column::Cpu => 6,
+            Column::CpuHist => 12,
             Column::Mem => 10,
             Column::IoRead => 10,
             Column::IoWrite => 10,
@@ -83,17 +89,18 @@ impl Column {
             Column::IoRead | Column::IoWrite => Some(ProcessSort::Io),
             Column::Pid => Some(ProcessSort::Pid),
             Column::Name => Some(ProcessSort::Name),
-            Column::User | Column::State => None,
+            Column::User | Column::State | Column::CpuHist => None,
         }
     }
 }
 
 /// Selección de columnas según el ancho disponible (layout adaptativo:
-/// en terminales estrechas se ocultan USER y las columnas de E/S).
+/// en terminales estrechas se ocultan USER, el micrográfico y las columnas
+/// de E/S).
 fn table_columns(width: u16) -> Vec<Column> {
     use Column::*;
     if width >= 78 {
-        vec![Pid, User, Cpu, Mem, IoRead, IoWrite, State, Name]
+        vec![Pid, User, Cpu, CpuHist, Mem, IoRead, IoWrite, State, Name]
     } else if width >= 54 {
         vec![Pid, Cpu, Mem, State, Name]
     } else {
@@ -184,6 +191,7 @@ pub fn render(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &Ap
                     snapshot.memory.total,
                     theme,
                     inner.width,
+                    app.process_cpu_history.get(&p.pid),
                 )
             })
             .collect()
@@ -288,7 +296,9 @@ fn header_line(
     Line::from(spans)
 }
 
-/// Fila de la tabla: una celda por columna, con resaltado si está seleccionada.
+/// Fila de la tabla: una celda por columna. La selección se resalta con el
+/// fondo pizarra de la identidad; sin selección, cada columna lleva su color
+/// semántico (CPU en la rampa de uso, micrográfico cian, E/S y estado atenuados).
 fn row_line(
     p: &ProcessInfo,
     selected: bool,
@@ -296,9 +306,10 @@ fn row_line(
     total_mem: u64,
     theme: &Theme,
     width: u16,
+    hist: Option<&std::collections::VecDeque<u8>>,
 ) -> Line<'static> {
     let base = if selected {
-        Style::default().bg(theme.selection)
+        Style::default().bg(theme.selection).fg(theme.fg)
     } else {
         Style::default()
     };
@@ -313,18 +324,59 @@ fn row_line(
         } else {
             col.width() as usize
         };
-        let text = cell_text(*col, p, total_mem);
-        spans.push(Span::styled(fit(&text, w, col.right()), base));
+        let text = cell_text(*col, p, total_mem, hist);
+        let style = if selected {
+            base
+        } else {
+            cell_style(*col, p, theme)
+        };
+        spans.push(Span::styled(fit(&text, w, col.right()), style));
     }
     Line::from(spans)
 }
 
+/// Color semántico de una celda sin selección.
+fn cell_style(col: Column, p: &ProcessInfo, theme: &Theme) -> Style {
+    match col {
+        Column::Pid | Column::State | Column::IoRead | Column::IoWrite => {
+            let active = match col {
+                Column::IoRead => p.io_read_bps >= 1.0,
+                Column::IoWrite => p.io_write_bps >= 1.0,
+                _ => false,
+            };
+            if active {
+                Style::default().fg(theme.fg)
+            } else {
+                Style::default().fg(theme.dim)
+            }
+        }
+        // La rampa de uso conecta el número con su magnitud.
+        Column::Cpu => Style::default().fg(theme.usage_gradient(p.cpu_percent)),
+        Column::CpuHist => Style::default().fg(theme.accent),
+        Column::User | Column::Mem | Column::Name => Style::default().fg(theme.fg),
+    }
+}
+
 /// Texto de una celda según la columna.
-fn cell_text(col: Column, p: &ProcessInfo, total_mem: u64) -> String {
+fn cell_text(
+    col: Column,
+    p: &ProcessInfo,
+    total_mem: u64,
+    hist: Option<&std::collections::VecDeque<u8>>,
+) -> String {
     match col {
         Column::Pid => p.pid.to_string(),
         Column::User => p.user.clone(),
         Column::Cpu => format!("{:.1}", p.cpu_percent),
+        // Micrográfico: 1 carácter por muestra (escala 0–100 %, los picos
+        // por encima se saturan). Sin historia: vacío, nunca un dato falso.
+        Column::CpuHist => match hist {
+            Some(h) if !h.is_empty() => {
+                let samples: Vec<u64> = h.iter().map(|&v| u64::from(v)).collect();
+                sparkline_string(&samples, 100)
+            }
+            _ => String::new(),
+        },
         Column::Mem => {
             if total_mem > 0 {
                 let pct = (p.mem_bytes as f64 / total_mem as f64 * 100.0).round() as i64;
@@ -507,8 +559,12 @@ mod tests {
 
     #[test]
     fn las_columnas_se_adaptan_al_ancho() {
-        assert_eq!(table_columns(100).len(), 8);
+        // Ancho completo: 8 columnas + micrográfico de CPU.
+        assert_eq!(table_columns(100).len(), 9);
+        assert!(table_columns(100).contains(&Column::CpuHist));
+        // Terminales estrechas: sin micrográfico (densidad antes que adorno).
         assert_eq!(table_columns(60).len(), 5);
+        assert!(!table_columns(60).contains(&Column::CpuHist));
         assert_eq!(table_columns(30).len(), 4);
         // NAME siempre recibe el resto (nunca paniquea en anchos raros).
         let cols = table_columns(24);

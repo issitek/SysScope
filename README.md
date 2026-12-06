@@ -16,20 +16,29 @@ Rust y produce un único binario autónomo.
 
 ---
 
-## Estado actual — Milestone 0.9 (Overview estilo btop)
+## Estado actual — Milestone 0.10 (identidad visual profesional)
 
-Tras cerrar la v1.0 (empaquetado y verificación formal en 0.8), la **Overview
-se rediseñó al estilo de btop**: panel de CPU enriquecido (uptime y
-temperatura de CPU vía hwmon) y una fila de mini-paneles vivos —**Red**
-(tasas agregadas con sparklines de auto-escala), **Disco** (uso por
-filesystem con barras coloreadas por umbral + E/S agregada), **GPU** (nombre,
-uso, VRAM y temperatura por dispositivo) y **Top procesos** (mayores por CPU
-con RAM)—, todo con layout adaptativo en tres niveles según el tamaño del
-terminal y esquinas redondeadas. El recolector de almacenamiento ahora también
-reporta **tasas de E/S por dispositivo** (delta de `/proc/diskstats` entre
-muestras). Las seis pantallas están implementadas con datos reales; suite de
-129 tests, clippy `-D warnings` y fmt en verde. Los hitos previos:
+Tras la v1.0 (0.8) y el rediseño btop de la Overview (0.9), el milestone 0.10
+da al TUI una **identidad visual «Futuristic Minimal / Cyber Operations»**:
+paleta de 256 colores con interpolación RGB y cuantización al índice más
+cercano (identidad **cian**, **violeta** reservado a GPU/IA/TX, **esmeralda**
+para lo normal, **ámbar** de aviso y **rojo** solo para lo crítico), barras de
+uso con degradado por posición, gráficos **braille** con submuestreo que
+conserva picos y valles (`[ui] graphics`: braille/blocks/ascii), **treemap**
+de ocupación en Storage, **tarjetas de GPU** con LED y gráfico de utilización
+en la pantalla estrella, dobles series **RX/TX** sobre escala común con
+leyenda, **micrográficos** por proceso, títulos de panel con foco cian y
+suavizado EMA opcional del color (`[ui] color_smoothing`, solo afecta al
+color, nunca a los valores). Todo con estado honesto («N/A» gris, nunca ceros
+inventados), variantes `blocks`/`ascii` para terminales sin braille y
+variante **monocroma** con `NO_COLOR` que conserva la jerarquía. Suite de
+**148 tests**, clippy `-D warnings` y fmt en verde; pty **99/99**. Hitos
+previos:
 
+- **0.9 — Overview estilo btop**: panel de CPU enriquecido (uptime y
+  temperatura de CPU vía hwmon), fila de mini-paneles vivos Red/Disco/GPU/Top
+  procesos con layout adaptativo en tres niveles y tasas de E/S por
+  dispositivo en el recolector de almacenamiento.
 - **0.8 — Empaquetado y verificación**: Makefile con objetivos de desarrollo e
   instalación (`build`/`test`/`lint`/`install`/`uninstall`/`dist`/`rpm`/
   `verify`/`clean`), página de manual groff, spec RPM **construido y
@@ -53,19 +62,42 @@ muestras). Las seis pantallas están implementadas con datos reales; suite de
 | Recolector de **red** real (`/proc/net/dev` + `/proc/net/{tcp,tcp6,udp,udp6}` + sysfs) | ✅ Datos reales |
 | Pantalla **Network**: interfaces con tráfico + conexiones TCP/UDP | ✅ Implementada |
 | Recolector de **GPU** real (NVML + DRM sysfs + hwmon + `pci.ids`) | ✅ Datos reales |
-| Pantalla **GPU & AI**: tabla de GPU con VRAM, uso, temperatura y consumo | ✅ Implementada |
+| Pantalla **GPU & AI**: tarjetas por GPU (LED, gráfico de utilización, VRAM) | ✅ Implementada |
 | Detección de **cargas de IA** real (runtimes + asociación proceso↔GPU + VRAM por proceso) | ✅ Datos reales |
 | Dashboard de 6 pantallas con navegación y foco | ✅ Implementado |
 | Ciclo de vida de terminal a prueba de fallos | ✅ Implementado |
 | Motor de **alertas** real (umbrales + histéresis, 7 familias de reglas) | ✅ Implementado |
-| Pantalla **Alerts & History**: bandeja + tendencias con sparklines | ✅ Implementada |
+| Pantalla **Alerts & History**: bandeja + tendencias braille con escala | ✅ Implementada |
 | Historial persistente **SQLite** (WAL, retención configurable, `--no-history`) | ✅ Implementado |
+| **Identidad visual** 256 colores + degradados + gráficos braille/blocks/ascii + `NO_COLOR` | ✅ Implementado |
 | **Empaquetado**: Makefile, página de manual, RPM y tarball | ✅ Implementado |
 | **Verificación de objetivos** (CPU, RAM, estabilidad 24 h) | ✅ Medido (arneses en `scripts/`) |
 
 Las **seis pantallas están implementadas**: ya no queda ningún marcador de
 posición «En desarrollo — Etapa N». Cada panel sigue mostrando el estado
 honesto de su métrica (por ejemplo, «Historial desactivado» con `--no-history`).
+
+### Identidad visual (Milestone 0.10)
+
+- **Paleta xterm-256 verificada contra terminal real**: identidad/foco
+  **cian 37** `(0,175,175)`; **violeta 177** `(215,135,255)` reservado a
+  GPU/IA/TX; **esmeralda 41** `(0,215,95)` para lo normal (el índice 78 que
+  circulaba para «esmeralda» es erróneo — 41 es el esmeralda real);
+  **ámbar 214** `(255,175,0)` de aviso; **rojo 196/9** `(255,0,0)` solo para
+  lo crítico; selección fondo **23**; fondo azulado oscuro **234**, texto
+  **252** y atenuados **244/236**. Los degradados interpolan en RGB y
+  cuantizan al índice de 256 más cercano (nunca se interpolan índices ANSI);
+  el empate se resuelve por el índice más bajo.
+- **Los degradados son exclusivos de indicadores cuantitativos** (barras de
+  uso, treemap, VRAM); bordes finos y discretos, sin animaciones continuas:
+  si todo brilla, nada destaca.
+- **Gráficos**: braille (2×4 puntos por celda) con submuestreo min-max
+  alineado a la derecha —un pico nunca se pierde por promediado—;
+  `[ui] graphics` permite `blocks` (`▁▂▃▄▅▆▇█`) o `ascii` (`. -=+*#@`) para
+  terminales sin braille. Toda gráfica lleva línea base y escala
+  identificable: fija 0–100 % en CPU/RAM, máximo visible en las tasas de red.
+- **`NO_COLOR`** (o `theme = "mono"`) activa la variante monocroma: la
+  jerarquía se conserva con grises + negritas y rampas en niveles discretos.
 
 ### Rendimiento medido (banco de pruebas de la Etapa 7)
 
@@ -122,6 +154,16 @@ una vez por tick y solo con esa pantalla visible; sin ella, el coste del
 historial es una muestra cada 5 s. Medido en el banco: la pantalla 6 no se
 distingue del reposo (la variación de la máquina, ±2 pp, domina) y SQLite no
 añade RAM apreciable frente a la Etapa 6.
+
+La nota del milestone 0.10: la identidad visual no altera el coste medido —
+la config controlada sigue en **0,20 % de CPU y 13,6 MiB de RAM pico** (la
+variación de la máquina, ±2 pp, domina sobre el 0,40 % de la Etapa 8) y la
+pantalla 6 con tendencias braille en **0,60 % / 13,8 MiB**. El nuevo banco de
+pruebas de renderizado (`tests/render_bench.rs`: datos reales + `TestBackend`
+160×45, las 6 pantallas × 30 frames) mide **~2,3 ms de media por frame** en
+perfil optimizado con 2300+ procesos y ~1400 conexiones (Processes ~7,6 ms,
+Network ~3,0 ms, resto <1,1 ms), con umbral de regresión en 5 ms y smoke de
+layouts adaptativos en 80×24.
 
 ### Verificación formal de objetivos (Etapa 8)
 
@@ -192,7 +234,7 @@ El binario resultante es `target/release/sysscope` (o `target/debug/sysscope`).
 
 ```sh
 cargo build --workspace     # compila todas las crates del workspace
-cargo test  --workspace     # 120 tests: parsers de /proc + red + procesos + almacenamiento + GPU + IA + analizador + alertas + historial SQLite + config + UI
+cargo test  --workspace     # 148 tests: parsers de /proc + red + procesos + almacenamiento + GPU + IA + analizador + alertas + historial SQLite + config + UI + banco de renderizado
 cargo clippy --workspace --all-targets -- -D warnings   # lint estricto
 cargo fmt --all             # formato
 ```
@@ -394,7 +436,9 @@ sample_interval_ms = 5000        # una muestra cada 5 s
 retention_days = 7               # se borra lo más antiguo que 7 días
 
 [ui]
-theme = "dark"
+theme = "dark"                  # "dark" (256 colores) o "mono"; NO_COLOR fuerza "mono"
+graphics = "braille"            # "braille" | "blocks" | "ascii" (fallbacks para terminales limitados)
+color_smoothing = true          # EMA del color de uso (solo decide el color, no los valores)
 
 [logging]
 level = "info"                   # RUST_LOG tiene prioridad sobre este valor

@@ -4,8 +4,11 @@
 //! Panel superior **Alertas**: alertas activas del motor de umbrales con
 //! histéresis (`sysscope-analytics`), ordenadas por severidad, con su valor,
 //! el umbral cruzado y la hora de inicio del episodio. Panel inferior
-//! **Tendencias**: sparklines de CPU, RAM y red (RX/TX) leídas del historial
-//! SQLite (`snapshot.trends`, ventana de 1 h).
+//! **Tendencias**: gráfico braille por métrica (CPU, RAM, RX y TX) con sus
+//! estadísticas (media · máx), leído del historial SQLite
+//! (`snapshot.trends`, ventana de 1 h). El submuestreo conserva picos y
+//! valles (min-max por grupo); la escala es fija 0–100 % en CPU/RAM y
+//! relativa al máximo de la serie en las tasas de red (visible en «máx»).
 //!
 //! Con el historial desactivado (`--no-history` o `[history] enabled =
 //! false`) el panel de tendencias lo muestra honestamente; las métricas no
@@ -22,7 +25,7 @@ use ratatui::Frame;
 use sysscope_core::models::{Alert, AlertSeverity, MetricStatus, SystemSnapshot, TrendPoint};
 
 use crate::app::App;
-use crate::components::{fit, fmt_rate, panel_block, render_status_message, sparkline_string};
+use crate::components::{fit, fmt_rate, panel_block, render_series, render_status_message};
 use crate::layout;
 use crate::themes::Theme;
 
@@ -198,35 +201,76 @@ fn render_trends(
             if n == 1 { "" } else { "s" }
         )
     };
+
+    let graph_w = spark_width(inner.width as usize);
+    // Altura del gráfico por métrica: crece con el panel (1–3 filas) dejando
+    // una fila para el estado; cada bloque comparte su primera fila con la
+    // etiqueta y las estadísticas.
+    let graph_h = ((inner.height as usize).saturating_sub(1) / 4).clamp(1, 3);
     let mut lines = vec![Line::from(Span::styled(
         status,
         Style::default().fg(theme.dim),
     ))];
 
-    let spark_w = spark_width(inner.width as usize);
-    push_trend_row(&mut lines, "CPU", &trends.cpu, Some(100.0), spark_w, theme);
-    push_trend_row(
+    push_trend_block(
+        &mut lines,
+        "CPU",
+        &trends.cpu,
+        Some(100),
+        graph_w,
+        graph_h,
+        app,
+        theme,
+    );
+    push_trend_block(
         &mut lines,
         "RAM",
         &trends.memory,
-        Some(100.0),
-        spark_w,
+        Some(100),
+        graph_w,
+        graph_h,
+        app,
         theme,
     );
-    push_trend_row(&mut lines, "RX", &trends.net_rx, None, spark_w, theme);
-    push_trend_row(&mut lines, "TX", &trends.net_tx, None, spark_w, theme);
+    push_trend_block(
+        &mut lines,
+        "RX",
+        &trends.net_rx,
+        None,
+        graph_w,
+        graph_h,
+        app,
+        theme,
+    );
+    push_trend_block(
+        &mut lines,
+        "TX",
+        &trends.net_tx,
+        None,
+        graph_w,
+        graph_h,
+        app,
+        theme,
+    );
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Una fila de tendencia: etiqueta, sparkline (si hay ancho) y estadísticas a
-/// la derecha. `fixed_scale` = tope fijo de la escala (porcentajes); `None` =
-/// escala relativa al máximo de la propia serie (tasas de red).
-fn push_trend_row(
+/// Un bloque de tendencia: etiqueta + estadísticas en la primera fila y
+/// debajo el gráfico (braille/blocks/ascii según `[ui] graphics`) con el
+/// color de identidad de la métrica (CPU esmeralda, RAM/RX cian, TX
+/// violeta). `fixed_scale` = tope fijo de la escala (porcentajes); `None` =
+/// escala relativa al máximo de la propia serie (tasas de red, cuyo máximo
+/// muestran las estadísticas). Sin datos: solo la fila de estadísticas
+/// honesta, nunca un gráfico de ceros inventados.
+#[allow(clippy::too_many_arguments)]
+fn push_trend_block(
     lines: &mut Vec<Line<'static>>,
     label: &str,
     points: &[TrendPoint],
-    fixed_scale: Option<f64>,
-    spark_w: usize,
+    fixed_scale: Option<u64>,
+    graph_w: usize,
+    graph_h: usize,
+    app: &App,
     theme: &Theme,
 ) {
     let stats = match series_stats(points) {
@@ -237,31 +281,56 @@ fn push_trend_row(
         },
     };
 
+    // Huecos honestos: los puntos sin dato se omiten (la serie se
+    // comprime; el valor nunca se inventa).
+    let vals: Vec<u64> = points
+        .iter()
+        .filter_map(|p| p.value)
+        .map(|v| v as u64)
+        .collect();
+    if vals.is_empty() || graph_w == 0 {
+        lines.push(Line::from(vec![
+            Span::styled(format!("{label:<4} "), Style::default().fg(theme.fg)),
+            Span::styled(
+                fit(&stats, STATS_WIDTH, true),
+                Style::default().fg(theme.dim),
+            ),
+        ]));
+        return;
+    }
+
+    let scale = fixed_scale.unwrap_or_else(|| vals.iter().copied().max().unwrap_or(1).max(1));
+    let stroke = Style::default().fg(match label {
+        "CPU" => theme.ok,
+        "RAM" => theme.accent,
+        "RX" => theme.rx,
+        _ => theme.tx,
+    });
+    // El submuestreo min-max (preserva picos y valles) vive en `render_series`.
+    let graph = render_series(app.graphics, &vals, graph_w, graph_h, scale, stroke);
+
+    // Primera fila: etiqueta + fila superior del gráfico + estadísticas.
     let mut spans = vec![Span::styled(
         format!("{label:<4} "),
         Style::default().fg(theme.fg),
     )];
-    if spark_w > 0 {
-        let vals = bucket_values(points, spark_w);
-        let scale = match fixed_scale {
-            Some(s) => s,
-            None => vals
-                .iter()
-                .map(|&v| v as f64)
-                .fold(0.0_f64, f64::max)
-                .max(1.0),
-        };
-        let spark = sparkline_string(&vals, scale as u64);
-        spans.push(Span::styled(spark, Style::default().fg(theme.accent)));
+    if let Some(g) = graph.first() {
+        spans.extend(g.spans.iter().cloned());
     }
     spans.push(Span::styled(
         fit(&stats, STATS_WIDTH, true),
         Style::default().fg(theme.dim),
     ));
     lines.push(Line::from(spans));
+    // Filas restantes del gráfico, alineadas bajo la etiqueta.
+    for g in graph.iter().skip(1) {
+        let mut row = vec![Span::raw(" ".repeat(5))];
+        row.extend(g.spans.iter().cloned());
+        lines.push(Line::from(row));
+    }
 }
 
-/// Ancho disponible para la sparkline: tras la etiqueta y el campo de
+/// Ancho disponible para el gráfico: tras la etiqueta y el campo de
 /// estadísticas. Debajo de un mínimo razonable, mejor sin gráfico.
 fn spark_width(total: usize) -> usize {
     let available = total.saturating_sub(5 + STATS_WIDTH);
@@ -270,29 +339,6 @@ fn spark_width(total: usize) -> usize {
     } else {
         available
     }
-}
-
-/// Remuestra una serie a como máximo `buckets` valores promediando grupos
-/// contiguos por índice (el muestreo del historial es aproximadamente
-/// uniforme). Los puntos sin dato se omiten: los huecos se comprimen en el
-/// gráfico —honestos en el valor, no en el tiempo.
-fn bucket_values(points: &[TrendPoint], buckets: usize) -> Vec<u64> {
-    let vals: Vec<f64> = points.iter().filter_map(|p| p.value).collect();
-    if vals.is_empty() || buckets == 0 {
-        return Vec::new();
-    }
-    if vals.len() <= buckets {
-        return vals.iter().map(|&v| v as u64).collect();
-    }
-    let n = vals.len();
-    (0..buckets)
-        .map(|b| {
-            let start = b * n / buckets;
-            let end = (((b + 1) * n) / buckets).max(start + 1);
-            vals[start..end].iter().sum::<f64>() / (end - start) as f64
-        })
-        .map(|v| v as u64)
-        .collect()
 }
 
 /// `(media, máximo)` de los puntos con dato; `None` si la serie no tiene
@@ -317,35 +363,6 @@ mod tests {
 
     fn pt(ts: u64, value: Option<f64>) -> TrendPoint {
         TrendPoint { ts, value }
-    }
-
-    #[test]
-    fn bucket_vacia_o_cero_da_serie_vacia() {
-        assert!(bucket_values(&[], 10).is_empty());
-        assert!(bucket_values(&[pt(1, Some(5.0))], 0).is_empty());
-    }
-
-    #[test]
-    fn serie_corta_pasa_sin_remuestro() {
-        let pts = vec![pt(1, Some(10.0)), pt(2, Some(20.5)), pt(3, None)];
-        // Solo los puntos con dato: 10 y 20 (el hueco se omite).
-        assert_eq!(bucket_values(&pts, 10), vec![10, 20]);
-    }
-
-    #[test]
-    fn serie_larga_se_promedia_por_grupos_contiguos() {
-        let pts: Vec<TrendPoint> = (0..10).map(|i| pt(i, Some(1.0))).collect();
-        let b = bucket_values(&pts, 5);
-        assert_eq!(b.len(), 5);
-        assert_eq!(b, vec![1, 1, 1, 1, 1]);
-        // Con valores distintos: grupos de 2 → medias 3 y 7.
-        let pts: Vec<TrendPoint> = vec![
-            pt(0, Some(2.0)),
-            pt(1, Some(4.0)),
-            pt(2, Some(6.0)),
-            pt(3, Some(8.0)),
-        ];
-        assert_eq!(bucket_values(&pts, 2), vec![3, 7]);
     }
 
     #[test]

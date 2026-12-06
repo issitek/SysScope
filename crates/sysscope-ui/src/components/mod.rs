@@ -1,12 +1,14 @@
 //! Componentes visuales reutilizables y helpers de panel.
 
 pub mod cores_grid;
-pub mod gauge;
+pub mod graph;
 pub mod placeholder;
+pub mod ring;
 pub mod sparkline;
+pub mod treemap;
 
 use ratatui::layout::{Alignment, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::symbols::border::ROUNDED;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
@@ -16,16 +18,28 @@ use crate::themes::Theme;
 use sysscope_core::models::{GpuVendor, MetricStatus};
 
 pub use cores_grid::draw_cores_grid;
-pub use gauge::draw_gauge;
+pub use graph::{auto_scale, render_series, GraphStyle};
 pub use placeholder::render_placeholder;
+pub use ring::{ring_chars, ring_pattern};
 pub use sparkline::sparkline_string;
+pub use treemap::{label_fits, treemap, TreeMapItem};
 
-/// Crea un panel con borde redondeado y título (estilo btop). Resalta el
-/// borde si tiene el foco.
+/// Texto canónico para una métrica no disponible: «N/A» en gris, nunca un
+/// «0» engañoso (detalle de producto profesional).
+pub const NA: &str = "N/A";
+
+/// Crea un panel con borde redondeado y título. El panel con foco destaca
+/// con el cian de identidad (borde + título en negrita); en reposo el título
+/// queda gris discreto: si todo brillara, nada destacarían.
 pub fn panel_block(title: &str, theme: &Theme, focused: bool) -> Block<'static> {
+    let title_style = if focused {
+        theme.title_style()
+    } else {
+        theme.title_style_idle()
+    };
     Block::bordered()
         .border_set(ROUNDED)
-        .title(format!(" {} ", title))
+        .title(Span::styled(format!(" {title} "), title_style))
         .border_style(theme.border_style(focused))
 }
 
@@ -126,26 +140,13 @@ pub fn fit(text: &str, width: usize, right: bool) -> String {
     }
 }
 
-/// Barra de uso de caracteres (`█` lleno, `░` vacío) para porcentajes 0–100.
-///
-/// `width` es el ancho total en caracteres; se redondea al porcentaje real.
-pub fn usage_bar(percent: f32, width: usize) -> String {
-    let clamped = percent.clamp(0.0, 100.0);
-    let filled = ((clamped / 100.0) * width as f32).round() as usize;
-    let mut bar = String::with_capacity(width);
-    for i in 0..width {
-        bar.push(if i < filled { '█' } else { '░' });
-    }
-    bar
-}
-
 /// Etiqueta estable del fabricante de GPU para filas y desgloses.
 pub fn gpu_vendor_label(vendor: GpuVendor) -> &'static str {
     match vendor {
         GpuVendor::Nvidia => "NVIDIA",
         GpuVendor::Amd => "AMD",
         GpuVendor::Intel => "Intel",
-        GpuVendor::Unknown => "—",
+        GpuVendor::Unknown => NA,
     }
 }
 
@@ -167,39 +168,70 @@ pub fn fmt_uptime(seconds: u64) -> String {
     }
 }
 
-/// Barra de uso con color por umbral (estilo btop): la parte llena usa
-/// [`Theme::usage_color`] y la vacía se atenúa. Devuelve *spans* listos para
-/// componer una `Line` (una cadena no puede llevar dos colores).
+/// Barra de uso con **degradado por celda** (identidad visual SysScope):
+/// cada carácter lleno toma el color de la rampa que le corresponde en la
+/// escala (verde → esmeralda → amarillo → ámbar → rojo), de modo que el
+/// extremo derecho de la barra siempre marks el 100 %. La parte vacía se
+/// dibuja tenue. Devuelve *spans* listos para componer una `Line`.
 pub fn usage_bar_spans(percent: f32, width: usize, theme: &Theme) -> Vec<Span<'static>> {
     let clamped = percent.clamp(0.0, 100.0);
     let filled = ((clamped / 100.0) * width as f32).round() as usize;
-    let mut spans = Vec::with_capacity(2);
-    if filled > 0 {
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(width.min(64));
+    for i in 0..filled {
+        let cell_pct = ((i + 1) as f32 / width.max(1) as f32) * 100.0;
         spans.push(Span::styled(
-            "█".repeat(filled),
-            Style::default().fg(theme.usage_color(percent)),
+            "█",
+            Style::default().fg(theme.usage_gradient(cell_pct)),
         ));
     }
     if filled < width {
         spans.push(Span::styled(
             "░".repeat(width - filled),
-            Style::default().fg(theme.dim),
+            Style::default().fg(theme.faint),
         ));
     }
     spans
 }
 
+/// Barra de uso con degradado por celda y etiqueta centrada en negrita
+/// (blanco, sin fondo) encima del trazo. Sustituye al `Gauge` de ratatui
+/// (un solo color) por el indicador cuantitativo de la identidad visual.
+pub fn draw_usage_bar(frame: &mut Frame, area: Rect, percent: f32, label: String, theme: &Theme) {
+    let bar = usage_bar_spans(percent, area.width as usize, theme);
+    frame.render_widget(Paragraph::new(Line::from(bar)), area);
+    let label_style = Style::default().fg(theme.fg).add_modifier(Modifier::BOLD);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(label, label_style))).alignment(Alignment::Center),
+        area,
+    );
+}
+
+/// Dibuja la línea base tenue (─) que cierra visualmente un gráfico temporal:
+/// toda gráfica necesita una base y una escala identificable para no ser
+/// engañosa.
+pub fn render_baseline(frame: &mut Frame, area: Rect, theme: &Theme) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "─".repeat(area.width as usize),
+            Style::default().fg(theme.faint),
+        ))),
+        area,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::Color;
 
     #[test]
     fn gpu_vendor_label_estable() {
         assert_eq!(gpu_vendor_label(GpuVendor::Nvidia), "NVIDIA");
         assert_eq!(gpu_vendor_label(GpuVendor::Amd), "AMD");
         assert_eq!(gpu_vendor_label(GpuVendor::Intel), "Intel");
-        assert_eq!(gpu_vendor_label(GpuVendor::Unknown), "—");
+        assert_eq!(gpu_vendor_label(GpuVendor::Unknown), "N/A");
     }
 
     #[test]
@@ -216,18 +248,6 @@ mod tests {
     }
 
     #[test]
-    fn usage_bar_dibuja_bloques_proporcionales() {
-        assert_eq!(usage_bar(0.0, 10), "░░░░░░░░░░");
-        assert_eq!(usage_bar(100.0, 10), "██████████");
-        assert_eq!(usage_bar(50.0, 10), "█████░░░░░");
-        // Fuera de rango: se acota, nunca paniquea.
-        assert_eq!(usage_bar(-5.0, 4), "░░░░");
-        assert_eq!(usage_bar(140.0, 4), "████");
-        // Redondeo al bloque más cercano.
-        assert_eq!(usage_bar(45.0, 10), "█████░░░░░");
-    }
-
-    #[test]
     fn fmt_uptime_usa_dos_unidades_compactas() {
         assert_eq!(fmt_uptime(0), "0s");
         assert_eq!(fmt_uptime(45), "45s");
@@ -239,25 +259,34 @@ mod tests {
     }
 
     #[test]
-    fn usage_bar_spans_colorea_por_umbral() {
+    fn usage_bar_spans_lleva_degradado_por_celda() {
         let theme = crate::themes::DARK;
-        // 50 % de 10: lleno verde + vacío atenuado.
+        // 50 % de 10: cinco celdas llenas con el color de su posición en la
+        // rampa + un span vacío tenue.
         let spans = usage_bar_spans(50.0, 10, &theme);
-        assert_eq!(spans.len(), 2);
-        assert_eq!(spans[0].content, "█████");
-        assert_eq!(spans[0].style.fg, Some(Color::Green));
-        assert_eq!(spans[1].content, "░░░░░");
-        assert_eq!(spans[1].style.fg, Some(Color::DarkGray));
-        // 0 %: solo vacío (un span).
+        let filled: Vec<&Span> = spans.iter().filter(|s| s.content.contains('█')).collect();
+        assert_eq!(filled.len(), 5);
+        assert_eq!(filled[0].style.fg, Some(theme.usage_gradient(10.0)));
+        assert_eq!(filled[4].style.fg, Some(theme.usage_gradient(50.0)));
+        // El degradado distingue celdas: el color de la 1ª ≠ el de la 5ª.
+        assert_ne!(filled[0].style.fg, filled[4].style.fg);
+        let empty: Vec<&Span> = spans.iter().filter(|s| s.content.contains('░')).collect();
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].content, "░░░░░");
+        assert_eq!(empty[0].style.fg, Some(theme.faint));
+        // 0 %: solo vacío tenue (un span).
         let spans = usage_bar_spans(0.0, 4, &theme);
         assert_eq!(spans.len(), 1);
-        assert_eq!(spans[0].content, "░░░░");
-        // 100 %: solo lleno (un span), color crítico ≥ 85.
-        let spans = usage_bar_spans(90.0, 4, &theme);
-        assert_eq!(spans.len(), 1);
-        assert_eq!(spans[0].content, "████");
-        assert_eq!(spans[0].style.fg, Some(Color::Red));
+        assert_eq!(spans[0].style.fg, Some(theme.faint));
+        // 100 %: sin parte vacía.
+        let spans = usage_bar_spans(100.0, 4, &theme);
+        assert!(spans.iter().all(|s| !s.content.contains('░')));
         // Ancho cero: sin spans, sin pánico.
         assert!(usage_bar_spans(50.0, 0, &theme).is_empty());
+        // La variante mono también degrada (en grises).
+        let mono = crate::themes::MONO;
+        let spans = usage_bar_spans(60.0, 6, &mono);
+        let filled: Vec<&Span> = spans.iter().filter(|s| s.content.contains('█')).collect();
+        assert_eq!(filled.len(), 4); // round(0.6·6) = 4
     }
 }

@@ -27,7 +27,8 @@ Comprobaciones:
   7. Pantalla GPU & AI real: GPUs NVML/DRM con VRAM/TEMP/POT y cargas de IA
      detectadas (llama.cpp, columna CONT).
   8. Pantalla Alerts & History real: bandeja de alertas con estado, tendencias
-     con muestras del historial SQLite (sparklines + media/máx) y ventana 1 h.
+     con muestras del historial SQLite (gráficos braille + media/máx) y ventana
+     1 h.
   9. `--no-history`: panel de tendencias informa "Historial desactivado".
   10. Salida limpia con código 0 tras 'q' + terminal restaurada (ICANON/ECHO,
      alternate screen abandonado).
@@ -360,6 +361,15 @@ def main():
         "top de procesos con columnas",
         all(h in t_overview for h in ("PID", "NAME", "CPU%", "RAM")),
     )
+    # --- Identidad visual 0.10: punto de actividad + gráficos braille ------
+    check(
+        "punto de actividad en el encabezado (●/○ por tick)",
+        ("●" in t_overview) or ("○" in t_overview),
+    )
+    check(
+        "gráficos braille en Overview (CPU/Memoria/Red)",
+        any(0x2800 <= ord(c) <= 0x2BFF for c in t_overview),
+    )
 
     # 2. Pantalla Processes real.
     check("panel Procesos", "Procesos" in t_proc)
@@ -372,6 +382,10 @@ def main():
     m = re.search(r"\d+ procesos", t_proc)
     check("recuento de procesos", m is not None, m.group(0) if m else "")
     check("pie contextual de procesos", "s orden" in t_proc and "/ buscar" in t_proc)
+    check(
+        "micrográfico por proceso (columna CPU·12s)",
+        "CPU·12s" in t_proc,
+    )
 
     # 3. Filtro vivo.
     check("prompt de búsqueda con cursor", "/sysscope█" in t_typing)
@@ -381,12 +395,21 @@ def main():
     # determinista), por eso se exige N ≥ 1 y no un valor fijo.
     m = re.search(r"[1-9]\d* de \d+ proceso", t_filter)
     check("recuento filtrado 'N de M'", m is not None, m.group(0) if m else "")
+    # La cmdline del primer match depende de qué instancia sysscope esté en
+    # ejecución (el banco puede tener una instancia suelta de release con menos
+    # RAM que la del propio arnés): lo determinista es que la línea de detalle
+    # muestre la cmdline COMPLETA de algún binario sysscope conocido.
     check("detalle muestra la cmdline del binario",
-          "debug/sysscope" in t_filter or "target/debug" in t_filter)
+          any(s in t_filter for s in ("debug/sysscope", "release/sysscope",
+                                      "target/debug", "target/release")))
 
     # 4. Pantalla Storage real (Etapa 3).
     check("panel Sistemas de archivos", "Sistemas de archivos" in t_storage)
     check("panel Analizador de directorios", "Analizador de directorios" in t_storage)
+    check(
+        "treemap de ocupación (Mapa de ocupación)",
+        "Mapa de ocupación" in t_storage,
+    )
     check("cabeceras de la tabla de filesystems",
           all(h in t_storage for h in ("MONTAJE", "USADO/TOTAL", "USO")))
     check("barra de uso dibujada (█/░)", "█" in t_storage or "░" in t_storage)
@@ -413,6 +436,11 @@ def main():
     # 6. Pantalla Network real (Etapa 4).
     check("panel Interfaces", "Interfaces" in t_net)
     check("panel Conexiones", "Conexiones" in t_net)
+    check("panel Tráfico (RX/TX)", "Tráfico (RX/TX)" in t_net)
+    check(
+        "leyenda de tráfico con escala máxima",
+        re.search(r"↓ RX .*· máx", t_net) is not None,
+    )
     check(
         "cabeceras de interfaces (INTERFAZ/RX/s/TX/s)",
         all(h in t_net for h in ("INTERFAZ", "RX/s", "TX/s")),
@@ -444,8 +472,8 @@ def main():
     check("panel GPU", "GPU" in t_gpu)
     check("panel Cargas de IA", "Cargas de IA" in t_gpu)
     check(
-        "cabeceras de la tabla de GPUs (VRAM/UTIL/TEMP/POT)",
-        all(h in t_gpu for h in ("VRAM", "UTIL", "TEMP", "POT")),
+        "tarjeta por GPU (título 'GPU n · fabricante')",
+        re.search(r"GPU \d+ · ", t_gpu) is not None,
     )
     m = re.search(r"\b\d+ GPUs?\b", t_gpu)
     check("recuento de GPUs", m is not None, m.group(0) if m else "")
@@ -498,8 +526,18 @@ def main():
         ("media" in t_alerts) and ("máx" in t_alerts),
     )
     check(
-        "sparklines dibujadas (caracteres de bloque)",
-        any(c in t_alerts for c in "▁▂▃▄▅▆▇█"),
+        "gráficos de tendencia dibujados (braille o bloques)",
+        any(0x2800 <= ord(c) <= 0x2BFF for c in t_alerts)
+        or any(c in t_alerts for c in "▁▂▃▄▅▆▇█"),
+    )
+    # Banner crítico condicional (0.10): si la bandeja tiene alguna alerta
+    # crítica, la Overview debe llevar siempre visible el banner ⚠ CRÍTICO.
+    m_crit = re.search(r"(\d+) crítica", t_alerts)
+    n_crit = int(m_crit.group(1)) if m_crit else 0
+    check(
+        "banner ⚠ CRÍTICO en Overview si hay alerta crítica",
+        ("⚠ CRÍTICO" in t_overview) if n_crit >= 1 else True,
+        f"críticas={n_crit}",
     )
 
     # 9. Placeholders honestos: eliminados los de etapas cerradas (las etapas

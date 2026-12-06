@@ -1,7 +1,7 @@
 //! Sparkline dibujada con caracteres de bloque.
 
 /// Caracteres de bloque de vacío a lleno (8 niveles + espacio).
-const BLOCKS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+pub(crate) const BLOCKS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// Construye una sparkline como cadena de caracteres a partir de una serie.
 ///

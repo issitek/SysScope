@@ -189,7 +189,11 @@ async fn event_loop(
             MetricStatus::Unsupported,
         )));
     }
-    let mut app = App::new(&config.ui.theme);
+    let mut app = App::new(
+        &config.ui.theme,
+        sysscope_ui::components::GraphStyle::from_name(&config.ui.graphics),
+        config.ui.color_smoothing,
+    );
     // Escaneo de asociación proceso↔GPU (Etapa 6): un escaneo a la vez y
     // conjunto de PIDs recordado para no repetir el mismo sin cambios.
     let mut ai_scan_busy = false;

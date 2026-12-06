@@ -1,11 +1,14 @@
-//! Network — interfaces y conexiones TCP/UDP (Etapa 4).
+//! Network — interfaces, tráfico y conexiones TCP/UDP (Etapa 4).
 //!
-//! Dos paneles apilados:
+//! Tres paneles apilados:
 //!
-//! - **Interfaces** (arriba): tráfico instantáneo (RX/TX por segundo),
-//!   totales acumulados, estado del enlace y velocidad nominal. Los datos
-//!   vienen de `snapshot.network.interfaces` (recolector con `/proc/net/dev`
-//!   + sysfs); la primera muestra no tiene tasas todavía (`—`).
+//! - **Tráfico (RX/TX)** (arriba): doble serie braille de las tasas agregadas
+//!   sobre la MISMA escala automática, con leyenda (valores actuales, colores
+//!   RX cian / TX violeta, máximo visible) y línea base.
+//! - **Interfaces**: tráfico instantáneo (RX/TX por segundo), totales
+//!   acumulados, estado del enlace y velocidad nominal. Los datos vienen de
+//!   `snapshot.network.interfaces` (recolector con `/proc/net/dev` + sysfs);
+//!   la primera muestra no tiene tasas todavía («N/A»).
 //! - **Conexiones** (abajo): cada socket del kernel con proto, direcciones
 //!   local/remota decodificadas, estado TCP, usuario y navegación con teclado.
 //!   Orden estable por relevancia: establecidas, escuchando, resto de TCP y
@@ -14,8 +17,8 @@
 //! El filtro vivo (`/`) es el mismo búfer de la pantalla de procesos y busca
 //! en direcciones, estado, usuario y proto.
 
-use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -23,8 +26,12 @@ use ratatui::Frame;
 use sysscope_core::models::{ConnectionInfo, InterfaceSnapshot, NetProto, SystemSnapshot};
 
 use crate::app::App;
-use crate::components::{fit, fmt_bytes_compact, fmt_rate, panel_block, render_status_message};
+use crate::components::{
+    fit, fmt_bytes_compact, fmt_rate, panel_block, render_baseline, render_series,
+    render_status_message, NA,
+};
 use crate::layout;
+use crate::screens::overview::{aggregate_net_rates, net_scale};
 use crate::themes::Theme;
 
 /// Altura mínima del área para mostrar el panel de conexiones bajo el de
@@ -33,6 +40,13 @@ const MIN_HEIGHT_SPLIT: u16 = 14;
 
 /// Altura del bloque fijo de cada tabla (línea de estado + cabecera).
 const HEAD_HEIGHT: u16 = 2;
+
+/// Altura del panel de tráfico (borde + leyenda + 2×2 filas de series +
+/// línea base).
+const TRAFFIC_HEIGHT: u16 = 8;
+
+/// Altura mínima del cuerpo para mostrar el panel de tráfico RX/TX.
+const MIN_HEIGHT_TRAFFIC: u16 = 24;
 
 // ---------------------------------------------------------------------------
 // Columnas de interfaces
@@ -240,12 +254,25 @@ pub fn visible_connections<'a>(
 // ---------------------------------------------------------------------------
 
 pub fn render(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &App) {
+    // Panel de tráfico (doble serie RX/TX sobre escala común) arriba cuando
+    // la altura lo permite; el resto se reparte como siempre.
+    let (rest, traffic_area) = if area.height >= MIN_HEIGHT_TRAFFIC {
+        let r =
+            Layout::vertical([Constraint::Length(TRAFFIC_HEIGHT), Constraint::Min(0)]).split(area);
+        (r[1], Some(r[0]))
+    } else {
+        (area, None)
+    };
+    if let Some(t) = traffic_area {
+        render_traffic(frame, t, snapshot, app);
+    }
+
     // Distribución adaptativa: interfaces arriba (40 %) y conexiones abajo
     // (60 %). En terminales bajas solo se muestran las interfaces.
-    let (iface_area, conn_area) = if area.height < MIN_HEIGHT_SPLIT {
-        (area, None)
+    let (iface_area, conn_area) = if rest.height < MIN_HEIGHT_SPLIT {
+        (rest, None)
     } else {
-        let parts = layout::split_vertical(area, &[40, 60]);
+        let parts = layout::split_vertical(rest, &[40, 60]);
         (parts[0], Some(parts[1]))
     };
 
@@ -259,6 +286,76 @@ pub fn render(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &Ap
     if let Some(a) = conn_area {
         render_connections(frame, a, snapshot, app, app.focused_panel == 1);
     }
+}
+
+/// Panel de tráfico: doble serie RX (cian) y TX (violeta) sobre la MISMA
+/// escala automática, con leyenda de valores actuales, máximo visible y
+/// línea base — toda gráfica necesita escala e identidad legibles.
+fn render_traffic(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &App) {
+    let theme = &app.theme;
+    let block = panel_block("Tráfico (RX/TX)", theme, false);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width < 20 || inner.height < 3 {
+        return;
+    }
+    let net = &snapshot.network;
+    if !net.status.is_available() {
+        render_status_message(frame, inner, &net.status, theme);
+        return;
+    }
+
+    // leyenda(1) + RX(g) + TX(g) + línea base(1).
+    let graph_h = (inner.height.saturating_sub(2) / 2).clamp(1, 3);
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(graph_h),
+        Constraint::Min(graph_h),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+
+    let scale = net_scale(&app.net_rx_history, &app.net_tx_history);
+    let dim = Style::default().fg(theme.dim);
+    let mut legend: Vec<Span> = vec![Span::styled("↓ RX ", Style::default().fg(theme.rx))];
+    match aggregate_net_rates(net) {
+        Some((rx, tx)) => {
+            legend.push(Span::styled(fmt_rate(rx), Style::default().fg(theme.fg)));
+            legend.push(Span::styled("  ↑ TX ", Style::default().fg(theme.tx)));
+            legend.push(Span::styled(fmt_rate(tx), Style::default().fg(theme.fg)));
+        }
+        None => {
+            // Sin tasa medible todavía: «N/A» gris, nunca un «0» engañoso.
+            legend.push(Span::styled(NA, dim));
+            legend.push(Span::styled("  ↑ TX ", Style::default().fg(theme.tx)));
+            legend.push(Span::styled(NA, dim));
+        }
+    }
+    legend.push(Span::styled(
+        format!(" · máx {}", fmt_rate(scale as f64)),
+        dim,
+    ));
+    frame.render_widget(Paragraph::new(Line::from(legend)), rows[0]);
+
+    let rx_lines = render_series(
+        app.graphics,
+        &app.net_rx_history,
+        inner.width as usize,
+        graph_h as usize,
+        scale,
+        Style::default().fg(theme.rx),
+    );
+    frame.render_widget(Paragraph::new(rx_lines), rows[1]);
+    let tx_lines = render_series(
+        app.graphics,
+        &app.net_tx_history,
+        inner.width as usize,
+        graph_h as usize,
+        scale,
+        Style::default().fg(theme.tx),
+    );
+    frame.render_widget(Paragraph::new(tx_lines), rows[2]);
+    render_baseline(frame, rows[3], theme);
 }
 
 /// Panel de interfaces: tráfico por segundo, totales, estado y velocidad.
@@ -530,22 +627,25 @@ fn iface_cell(col: ICol, i: &InterfaceSnapshot, theme: &Theme) -> (String, Style
         ICol::Speed => (
             match i.speed_mbps {
                 Some(s) => format!("{s}M"),
-                None => "—".to_string(),
+                None => NA.to_string(),
             },
             if i.speed_mbps.is_some() { fg } else { dim },
         ),
-        ICol::RxRate => rate_cell(i.rx_bytes_per_sec, theme),
-        ICol::TxRate => rate_cell(i.tx_bytes_per_sec, theme),
+        // Las tasas llevan el color de identidad de su dirección: RX cian,
+        // TX violeta (la misma pareja que usan las series del panel superior).
+        ICol::RxRate => rate_cell(i.rx_bytes_per_sec, theme, theme.rx),
+        ICol::TxRate => rate_cell(i.tx_bytes_per_sec, theme, theme.tx),
         ICol::RxTotal => (fmt_bytes_compact(i.rx_total), fg),
         ICol::TxTotal => (fmt_bytes_compact(i.tx_total), fg),
     }
 }
 
-/// Celda de tasa por segundo: `—` cuando todavía no es calculable.
-fn rate_cell(v: Option<f64>, theme: &Theme) -> (String, Style) {
+/// Celda de tasa por segundo: color de identidad cuando hay valor; «N/A»
+/// gris cuando todavía no es calculable (nunca un «0» engañoso).
+fn rate_cell(v: Option<f64>, theme: &Theme, color: Color) -> (String, Style) {
     match v {
-        Some(v) => (fmt_rate(v), Style::default().fg(theme.fg)),
-        None => ("—".to_string(), Style::default().fg(theme.dim)),
+        Some(v) => (fmt_rate(v), Style::default().fg(color)),
+        None => (NA.to_string(), Style::default().fg(theme.dim)),
     }
 }
 

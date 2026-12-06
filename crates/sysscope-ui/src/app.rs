@@ -1,23 +1,35 @@
 //! Estado de la aplicación: navegación, foco de paneles e historial visual.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 
 use sysscope_core::events::Key;
-use sysscope_core::models::{DiskSnapshot, ProcessSort, SystemSnapshot};
+use sysscope_core::models::{
+    DiskSnapshot, GpuSnapshot, ProcessSnapshot, ProcessSort, SystemSnapshot,
+};
 use sysscope_core::state::Screen;
 
+use crate::components::GraphStyle;
 use crate::layout;
 use crate::screens;
 use crate::themes::{self, Theme};
 
-/// Tope de la serie de historial usada en las sparklines.
+/// Tope de la serie de historial usada en los gráficos braille.
 const HISTORY_LEN: usize = 120;
+
+/// Muestras de historial de CPU por proceso (micrográficos de las tablas).
+const PROC_HIST_LEN: usize = 12;
+
+/// Muestras de historial de utilización por GPU (tarjetas de GPU & AI).
+const GPU_HIST_LEN: usize = 60;
+
+/// Factor de la media móvil exponencial del suavizado visual de color.
+const EMA_ALPHA: f32 = 0.4;
 
 /// Salto de la selección de listas con PageUp/PageDown (procesos y conexiones).
 const PAGE_STEP: usize = 10;
@@ -57,10 +69,25 @@ pub struct App {
     pub analysis_busy: bool,
     /// Directorio configurable del analizador (lo fija `main` al arrancar).
     pub analyze_dir: String,
+    /// Ticks de refresco recibidos: alimenta el indicador de actividad del
+    /// encabezado (● / ○), sin animaciones continuas.
+    pub tick_count: u64,
+    /// Estilo de gráficos temporales (`[ui] graphics`).
+    pub graphics: GraphStyle,
+    /// Suavizado visual de color (`[ui] color_smoothing`).
+    pub smoothing: bool,
+    /// Historial acotado de CPU por proceso (micrográficos de las tablas).
+    /// Los PIDs que desaparecen se expulsan para no crecer sin límite.
+    pub process_cpu_history: HashMap<u32, VecDeque<u8>>,
+    /// Historial acotado de utilización (%) por GPU (tarjetas de GPU & AI).
+    pub gpu_util_history: HashMap<String, VecDeque<u64>>,
+    /// Valores suavizados (EMA) usados **solo** para decidir colores de
+    /// barras: evita saltos bruscos sin alterar ninguna medición.
+    pub color_ema: HashMap<String, f32>,
 }
 
 impl App {
-    pub fn new(theme_name: &str) -> Self {
+    pub fn new(theme_name: &str, graphics: GraphStyle, smoothing: bool) -> Self {
         Self {
             screen: Screen::Overview,
             focused_panel: 0,
@@ -78,6 +105,12 @@ impl App {
             analysis_requested: false,
             analysis_busy: false,
             analyze_dir: String::new(),
+            tick_count: 0,
+            graphics,
+            smoothing,
+            process_cpu_history: HashMap::new(),
+            gpu_util_history: HashMap::new(),
+            color_ema: HashMap::new(),
         }
     }
 
@@ -216,14 +249,16 @@ impl App {
             Screen::Overview => 2,
             Screen::Storage => 2,
             Screen::Network => 2,
-            Screen::GpuAi => 2,
+            Screen::GpuAi => 1,
             Screen::AlertsHistory => 2,
             _ => 1,
         }
     }
 
-    /// Registra una muestra para las sparklines (se invoca una vez por tick).
+    /// Registra una muestra para los gráficos temporales (se invoca una vez
+    /// por tick): CPU, memoria, red, discos, procesos, GPUs y EMA de color.
     pub fn push_history(&mut self, snapshot: &SystemSnapshot) {
+        self.tick_count += 1;
         if snapshot.cpu.status.is_available() {
             push_sample(&mut self.cpu_history, snapshot.cpu.total_usage as u64);
         }
@@ -239,6 +274,98 @@ impl App {
             push_sample(&mut self.net_tx_history, tx as u64);
         }
         self.push_disk_history(&snapshot.disks);
+        self.push_process_history(&snapshot.processes);
+        self.push_gpu_history(&snapshot.gpus);
+        self.update_color_ema(snapshot);
+    }
+
+    /// Historial acotado de CPU por proceso (micrográficos): los PIDs que
+    /// desaparecen se expulsan y cada cola vive como máximo `PROC_HIST_LEN`
+    /// muestras. `cpu_percent` es Irix-style (puede superar 100 %); se
+    /// satura a 255 para caber en el micrográfico.
+    pub fn push_process_history(&mut self, processes: &ProcessSnapshot) {
+        if !processes.status.is_available() {
+            return;
+        }
+        let live: HashSet<u32> = processes.processes.iter().map(|p| p.pid).collect();
+        self.process_cpu_history.retain(|pid, _| live.contains(pid));
+        for p in &processes.processes {
+            let buf = self.process_cpu_history.entry(p.pid).or_default();
+            if buf.len() == PROC_HIST_LEN {
+                buf.pop_front();
+            }
+            buf.push_back(p.cpu_percent as u8); // NaN/negativos → 0 (cast saturante)
+        }
+    }
+
+    /// Historial acotado de utilización (%) por GPU para las tarjetas de la
+    /// pantalla GPU & AI. Solo se registran dispositivos que exponen el dato
+    /// (nunca se inventa un 0); los que desaparecen se expulsan.
+    pub fn push_gpu_history(&mut self, gpus: &GpuSnapshot) {
+        if !gpus.status.is_available() {
+            return;
+        }
+        let live: HashSet<&str> = gpus
+            .devices
+            .iter()
+            .filter(|g| g.utilization.is_some())
+            .map(|g| g.id.as_str())
+            .collect();
+        self.gpu_util_history
+            .retain(|id, _| live.contains(id.as_str()));
+        for g in &gpus.devices {
+            let Some(util) = g.utilization else { continue };
+            let buf = self.gpu_util_history.entry(g.id.clone()).or_default();
+            if buf.len() == GPU_HIST_LEN {
+                buf.pop_front();
+            }
+            buf.push_back(util.clamp(0.0, 100.0) as u64);
+        }
+    }
+
+    /// Actualiza la EMA de color (`[ui] color_smoothing`). Solo afecta a la
+    /// **decisión de color** de las barras; los valores mostrados son siempre
+    /// los medidos. Claves: `cpu`, `mem`, `disk:{montaje}`, `gpu:{id}` y
+    /// `gpuv:{id}` (VRAM).
+    pub fn update_color_ema(&mut self, snapshot: &SystemSnapshot) {
+        if !self.smoothing {
+            return;
+        }
+        if snapshot.cpu.status.is_available() {
+            ema_update(&mut self.color_ema, "cpu", snapshot.cpu.total_usage);
+        }
+        if snapshot.memory.status.is_available() && snapshot.memory.total > 0 {
+            ema_update(&mut self.color_ema, "mem", snapshot.memory.usage_percent());
+        }
+        if snapshot.disks.status.is_available() {
+            for fs in &snapshot.disks.filesystems {
+                ema_update(
+                    &mut self.color_ema,
+                    &format!("disk:{}", fs.mount_point),
+                    fs.usage_percent,
+                );
+            }
+        }
+        if snapshot.gpus.status.is_available() {
+            for g in &snapshot.gpus.devices {
+                if let Some(util) = g.utilization {
+                    ema_update(&mut self.color_ema, &format!("gpu:{}", g.id), util);
+                }
+                if let (Some(used), Some(total)) = (g.vram_used, g.vram_total) {
+                    if total > 0 {
+                        let pct = (used as f32 / total as f32) * 100.0;
+                        ema_update(&mut self.color_ema, &format!("gpuv:{}", g.id), pct);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Valor suavizado para decidir el **color** de una barra. Sin historia
+    /// (o con el suavizado desactivado) devuelve el valor real: la función
+    /// nunca inventa mediciones, solo amortigua el matiz.
+    pub fn color_value(&self, key: &str, current: f32) -> f32 {
+        self.color_ema.get(key).copied().unwrap_or(current)
     }
 
     /// Registra el porcentaje usado de cada filesystem (sparkline de tendencia
@@ -263,6 +390,12 @@ impl App {
     /// Renderiza el dashboard completo.
     pub fn render(&self, frame: &mut Frame, snapshot: &SystemSnapshot) {
         let area = frame.area();
+        // Fondo negro azulado de la identidad visual: lienzo uniforme antes
+        // que cualquier widget (los paneles dibujan encima).
+        frame.render_widget(
+            Block::default().style(Style::default().fg(self.theme.fg).bg(self.theme.bg)),
+            area,
+        );
         let chrome = layout::chrome(area);
         self.render_header(frame, chrome.header, snapshot);
         match self.screen {
@@ -279,6 +412,13 @@ impl App {
     fn render_header(&self, frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot) {
         let theme = &self.theme;
         let clock = chrono::Local::now().format("%H:%M:%S").to_string();
+        // Indicador de actividad: un punto que alterna ● / ○ en cada tick de
+        // refresco. Sin animaciones continuas: solo pulsa cuando hay datos.
+        let (dot, dot_style) = if self.tick_count.is_multiple_of(2) {
+            ("●", Style::default().fg(theme.accent))
+        } else {
+            ("○", Style::default().fg(theme.faint))
+        };
         let mut spans = vec![
             Span::styled(
                 " SYSSCOPE ",
@@ -286,6 +426,7 @@ impl App {
                     .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
+            Span::styled(format!(" {dot} "), dot_style),
             Span::styled("· ", Style::default().fg(theme.dim)),
             Span::styled(
                 self.screen.title(),
@@ -293,17 +434,20 @@ impl App {
             ),
             Span::styled(format!(" · {clock} "), Style::default().fg(theme.dim)),
         ];
+        // Colores con suavizado EMA (solo el matiz; los números son crudos).
         if snapshot.cpu.status.is_available() {
+            let smooth = self.color_value("cpu", snapshot.cpu.total_usage);
             spans.push(Span::styled(
                 format!("CPU {:.0}%", snapshot.cpu.total_usage),
-                Style::default().fg(theme.usage_color(snapshot.cpu.total_usage)),
+                Style::default().fg(theme.usage_gradient(smooth)),
             ));
             spans.push(Span::styled(" · ", Style::default().fg(theme.dim)));
         }
         if snapshot.memory.status.is_available() {
+            let smooth = self.color_value("mem", snapshot.memory.usage_percent());
             spans.push(Span::styled(
                 format!("RAM {:.0}%", snapshot.memory.usage_percent()),
-                Style::default().fg(theme.usage_color(snapshot.memory.usage_percent())),
+                Style::default().fg(theme.usage_gradient(smooth)),
             ));
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -347,12 +491,21 @@ fn push_sample(buf: &mut Vec<u64>, value: u64) {
     buf.push(value);
 }
 
+/// Un paso de media móvil exponencial: `ema = α·valor + (1−α)·anterior`.
+fn ema_update(map: &mut HashMap<String, f32>, key: &str, value: f32) {
+    let prev = map.get(key).copied().unwrap_or(value);
+    map.insert(
+        key.to_string(),
+        EMA_ALPHA * value + (1.0 - EMA_ALPHA) * prev,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn app_en_procesos() -> App {
-        let mut app = App::new("dark");
+        let mut app = App::new("dark", GraphStyle::default(), true);
         app.screen = Screen::Processes;
         app
     }
@@ -445,7 +598,7 @@ mod tests {
     }
 
     fn app_en_storage() -> App {
-        let mut app = App::new("dark");
+        let mut app = App::new("dark", GraphStyle::default(), true);
         app.screen = Screen::Storage;
         app
     }
@@ -495,7 +648,7 @@ mod tests {
 
     #[test]
     fn el_historial_de_discos_se_acota_y_olvida_montajes() {
-        let mut app = App::new("dark");
+        let mut app = App::new("dark", GraphStyle::default(), true);
         // Primera y segunda muestra: una entrada por montaje.
         app.push_disk_history(&disks_snap(&[("/", 36.0), ("/home", 36.0)]));
         app.push_disk_history(&disks_snap(&[("/", 37.0), ("/home", 36.0)]));
@@ -532,7 +685,7 @@ mod tests {
     }
 
     fn app_en_network() -> App {
-        let mut app = App::new("dark");
+        let mut app = App::new("dark", GraphStyle::default(), true);
         app.screen = Screen::Network;
         app
     }
@@ -571,19 +724,22 @@ mod tests {
     }
 
     #[test]
-    fn la_pantalla_gpu_tiene_dos_paneles_enfocables() {
-        let mut app = App::new("dark");
+    fn la_pantalla_gpu_tiene_un_solo_panel_enfocable() {
+        // Las tarjetas de GPU son de solo visualización: `Tab` enfoca el
+        // panel de cargas de IA (el único enfocable de la pantalla).
+        let mut app = App::new("dark", GraphStyle::default(), true);
         app.screen = Screen::GpuAi;
-        assert_eq!(app.panel_count(), 2);
+        assert_eq!(app.panel_count(), 1);
+        // Tab sobre un panel único no altera el foco.
         app.handle_key(Key::Tab);
-        assert_eq!(app.focused_panel, 1);
+        assert_eq!(app.focused_panel, 0);
         app.handle_key(Key::Tab);
         assert_eq!(app.focused_panel, 0);
     }
 
     #[test]
     fn la_pantalla_alertas_tiene_dos_paneles_enfocables() {
-        let mut app = App::new("dark");
+        let mut app = App::new("dark", GraphStyle::default(), true);
         app.screen = Screen::AlertsHistory;
         assert_eq!(app.panel_count(), 2);
         app.handle_key(Key::Tab);

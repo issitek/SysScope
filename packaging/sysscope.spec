@@ -9,7 +9,7 @@
 # release (mismo commit que sube la versión del workspace).
 
 Name:           sysscope
-Version:        0.9.0
+Version:        0.10.0
 Release:        1%{?dist}
 Summary:        Monitor avanzado de infraestructura Linux desde la terminal
 License:        MIT
@@ -49,6 +49,19 @@ install -Dm644 config.example.toml \
 %{_datadir}/doc/%{name}/config.example.toml
 
 %changelog
+* Sun Dec 06 2026 SysScope Dev <dev@sysscope.local> - 0.10.0-1
+- Identidad visual profesional «Futuristic Minimal»: paleta de 256 colores
+  con interpolación RGB (cian de identidad, violeta reservado a GPU/IA/TX,
+  esmeralda normal, ámbar de aviso, rojo solo crítico) y variante
+  monocroma para NO_COLOR.
+- Gráficos braille con submuestreo que conserva picos y valles
+  (`[ui] graphics`: braille/blocks/ascii), dobles series RX/TX sobre escala
+  común con leyenda, líneas base y escalas identificables.
+- Treemap de ocupación en Storage, tarjetas de GPU con LED y gráfico de
+  utilización, micrográficos por proceso y barras de uso con degradado.
+- Suavizado EMA opcional del color (`[ui] color_smoothing`) y banco de
+  pruebas de renderizado con datos reales (tests/render_bench.rs).
+
 * Sat Dec 05 2026 SysScope Dev <dev@sysscope.local> - 0.9.0-1
 - Overview rediseñada al estilo de btop: mini-paneles Red, Disco, GPU y
   Top procesos, con layout adaptativo en tres niveles.

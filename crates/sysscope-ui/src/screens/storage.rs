@@ -1,30 +1,39 @@
 //! Storage — sistemas de archivos y analizador de directorios (Etapa 3).
 //!
-//! Panel izquierdo: tabla de filesystems montados (montaje, tipo, usado/total,
-//! barra de uso, tendencia de la sesión y crecimiento desde la primera
-//! muestra). Panel derecho: resultado del análisis de directorios bajo demanda
-//! (tecla `a`), con totales, recuentos y los mayores archivos encontrados.
+//! Mapa de ocupación (treemap): franja superior de solo visualización con
+//! un rectángulo proporcional al espacio usado por filesystem, teñido con
+//! la rampa de uso. Panel izquierdo: tabla de filesystems montados (montaje,
+//! tipo, usado/total, barra degradada, tendencia de la sesión y crecimiento
+//! desde la primera muestra). Panel derecho: resultado del análisis de
+//! directorios bajo demanda (tecla `a`).
 //!
 //! Los datos vienen de `snapshot.disks` (recolector con `statvfs` +
 //! `/proc/diskstats`) y `snapshot.analysis`; esta pantalla nunca lee el
 //! sistema directamente.
 
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 
 use sysscope_core::models::{FileSystemSnapshot, SystemSnapshot};
 
 use crate::app::App;
 use crate::components::{
-    fit, fmt_bytes_compact, panel_block, render_status_message, sparkline_string, usage_bar,
+    fit, fmt_bytes_compact, label_fits, panel_block, render_status_message, sparkline_string,
+    treemap, usage_bar_spans, TreeMapItem,
 };
-use crate::themes::Theme;
+use crate::themes::{palette_rgb, Theme};
 
 /// Altura mínima del área de la pantalla para mostrar el panel del analizador.
 const MIN_HEIGHT_SPLIT: u16 = 12;
+
+/// Altura mínima del cuerpo para añadir el mapa de ocupación (treemap).
+const MIN_HEIGHT_TREEMAP: u16 = 18;
+
+/// Altura del panel del mapa de ocupación (borde + 4 filas útiles).
+const TREEMAP_HEIGHT: u16 = 6;
 
 /// Columnas de la tabla de filesystems.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,23 +86,108 @@ fn mount_width(cols: &[Col], width: u16) -> u16 {
 }
 
 pub fn render(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &App) {
+    // Mapa de ocupación (solo visualización) arriba cuando hay altura y
+    // datos de uso; el resto se reparte como siempre.
+    let disks = &snapshot.disks;
+    let has_fs = disks.status.is_available() && !disks.filesystems.is_empty();
+    let (main_area, map_area) = if area.height >= MIN_HEIGHT_TREEMAP && has_fs {
+        let r =
+            Layout::vertical([Constraint::Length(TREEMAP_HEIGHT), Constraint::Min(0)]).split(area);
+        (r[1], Some(r[0]))
+    } else {
+        (area, None)
+    };
+
     // Distribución adaptativa: con altura suficiente se añade el panel del
     // analizador (lado a lado si hay ancho, apilado si no).
-    let (fs_area, an_area) = if area.height < MIN_HEIGHT_SPLIT {
-        (area, None)
-    } else if area.width >= 88 {
+    let (fs_area, an_area) = if main_area.height < MIN_HEIGHT_SPLIT {
+        (main_area, None)
+    } else if main_area.width >= 88 {
         let r = Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
-            .split(area);
+            .split(main_area);
         (r[0], Some(r[1]))
     } else {
-        let r =
-            Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)]).split(area);
+        let r = Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)])
+            .split(main_area);
         (r[0], Some(r[1]))
     };
 
     render_filesystems(frame, fs_area, snapshot, app, app.focused_panel == 0);
     if let Some(a) = an_area {
         render_analyzer(frame, a, snapshot, app, app.focused_panel == 1);
+    }
+    if let Some(t) = map_area {
+        render_treemap(frame, t, snapshot, app);
+    }
+}
+
+/// Mapa de ocupación tipo treemap: un rectángulo por filesystem con área
+/// proporcional a su espacio usado, teñido con la rampa de uso (suavizada
+/// por EMA solo en el matiz). Las etiquetas se dibujan cuando la celda es
+/// legible; el texto se adapta (negro/blanco) al brillo del fondo.
+fn render_treemap(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &App) {
+    let theme = &app.theme;
+    let block = panel_block("Mapa de ocupación", theme, false);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let disks = &snapshot.disks;
+    if !disks.status.is_available() {
+        render_status_message(frame, inner, &disks.status, theme);
+        return;
+    }
+    let items: Vec<TreeMapItem> = disks
+        .filesystems
+        .iter()
+        .enumerate()
+        .filter(|(_, fs)| fs.used > 0)
+        .map(|(i, fs)| TreeMapItem {
+            index: i,
+            value: fs.used,
+            label: &fs.mount_point,
+        })
+        .collect();
+    let rects = treemap(&items, inner);
+    if rects.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "Sin espacio usado",
+                Style::default().fg(theme.dim),
+            ))),
+            inner,
+        );
+        return;
+    }
+    for r in rects {
+        let fs = &disks.filesystems[r.item];
+        let cell = Rect::new(inner.x + r.x, inner.y + r.y, r.w, r.h);
+        let smooth = app.color_value(&format!("disk:{}", fs.mount_point), fs.usage_percent);
+        let bg = theme.usage_gradient(smooth);
+        frame.render_widget(Block::default().style(Style::default().bg(bg)), cell);
+        if label_fits(r.w, r.h) {
+            let (pr, pg, pb) = palette_rgb(match bg {
+                Color::Indexed(i) => i,
+                _ => 0,
+            });
+            let lum = (pr as u32 * 299 + pg as u32 * 587 + pb as u32 * 114) / 1000;
+            let fg = if lum > 120 {
+                Color::Black
+            } else {
+                Color::White
+            };
+            let label = format!(
+                " {} {:.0}%",
+                fit(&fs.mount_point, r.w.saturating_sub(7) as usize, false),
+                fs.usage_percent
+            );
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    label,
+                    Style::default().fg(fg).add_modifier(Modifier::BOLD),
+                ))),
+                cell,
+            );
+        }
     }
 }
 
@@ -170,7 +264,9 @@ fn header_line(cols: &[Col], theme: &Theme, width: u16) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Fila de un filesystem: una celda por columna visible.
+/// Fila de un filesystem: una celda por columna visible. La columna USO lleva
+/// la barra con degradado por celda y el porcentaje teñido con el valor
+/// suavizado (EMA); la tendencia mantiene el micrográfico de bloques.
 fn row_line(
     fs: &FileSystemSnapshot,
     cols: &[Col],
@@ -179,7 +275,6 @@ fn row_line(
     width: u16,
 ) -> Line<'static> {
     let mut spans = Vec::with_capacity(cols.len());
-    let usage_color = theme.usage_color(fs.usage_percent);
     for (i, col) in cols.iter().enumerate() {
         if i > 0 {
             spans.push(Span::styled(" ", Style::default()));
@@ -189,6 +284,16 @@ fn row_line(
         } else {
             col_width(*col)
         };
+        // USO: varios spans (degradado por celda + % suavizado).
+        if *col == Col::Usage {
+            let smooth = app.color_value(&format!("disk:{}", fs.mount_point), fs.usage_percent);
+            spans.extend(usage_bar_spans(fs.usage_percent, 10, theme));
+            spans.push(Span::styled(
+                format!(" {:3.0}%", fs.usage_percent),
+                Style::default().fg(theme.usage_gradient(smooth)),
+            ));
+            continue;
+        }
         let (text, style) = match col {
             Col::Mount => (fs.mount_point.clone(), Style::default().fg(theme.fg)),
             Col::FsType => (fs.fs_type.clone(), Style::default().fg(theme.dim)),
@@ -200,14 +305,7 @@ fn row_line(
                 ),
                 Style::default().fg(theme.fg),
             ),
-            Col::Usage => (
-                format!(
-                    "{} {:3.0}%",
-                    usage_bar(fs.usage_percent, 10),
-                    fs.usage_percent
-                ),
-                Style::default().fg(usage_color),
-            ),
+            Col::Usage => (String::new(), Style::default()), // inalcanzable: ramificada antes
             Col::Trend => {
                 let t = trend_string(app.disk_history.get(&fs.mount_point), 12);
                 (
