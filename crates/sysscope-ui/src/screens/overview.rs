@@ -25,7 +25,7 @@ use sysscope_core::models::{
 
 use crate::app::App;
 use crate::components::{
-    draw_cores_grid, draw_usage_bar, fit, fmt_bytes, fmt_bytes_compact, fmt_rate, fmt_uptime,
+    draw_cores_list, draw_usage_bar, fit, fmt_bytes, fmt_bytes_compact, fmt_rate, fmt_uptime,
     panel_block, render_baseline, render_series, render_status_message, sparkline_string,
     usage_bar_spans, NA,
 };
@@ -137,7 +137,7 @@ pub fn render(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &Ap
 }
 
 // ---------------------------------------------------------------------------
-// Panel CPU (barra degradada + topología + rejilla por núcleo + braille)
+// Panel CPU (barra degradada + topología + lista por núcleo + braille)
 // ---------------------------------------------------------------------------
 
 fn render_cpu(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &App, focused: bool) {
@@ -154,13 +154,13 @@ fn render_cpu(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &Ap
 
     // Altura del gráfico braille: crece con el panel (2 filas a 120×30,
     // 3 a 160×45). Escala fija 0–100 %: la barra de arriba la hace legible.
-    // La rejilla por núcleo es la que absorbe el espacio sobrante: el
+    // La lista por núcleo es la que absorbe el espacio sobrante: el
     // gráfico queda pegado a su línea base (geometría determinista).
     let graph_h = (inner.height / 5).clamp(1, 3);
     let rows = Layout::vertical([
         Constraint::Length(1),       // barra de uso con degradado + etiqueta
         Constraint::Length(1),       // topología / carga / frecuencia / uptime / temp
-        Constraint::Min(1),          // rejilla por núcleo (absorbe el sobrante)
+        Constraint::Min(1),          // lista por núcleo (absorbe el sobrante)
         Constraint::Length(graph_h), // historial braille (escala 0–100 %)
         Constraint::Length(1),       // línea base
     ])
@@ -199,7 +199,7 @@ fn render_cpu(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &Ap
         rows[1],
     );
 
-    draw_cores_grid(frame, rows[2], &cpu.cores, theme);
+    draw_cores_list(frame, rows[2], &cpu.cores, theme);
 
     if !app.cpu_history.is_empty() {
         // Verde esmeralda: actividad normal (identidad funcional).

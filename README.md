@@ -342,7 +342,8 @@ fijo por relevancia: establecidas → escuchando → resto de TCP → UDP.
 
 ### Pantallas
 
-1. **Overview** — dashboard estilo btop: CPU (uso global, rejilla por núcleo,
+1. **Overview** — dashboard estilo btop: CPU (uso global, lista por núcleo
+   con número y porcentaje,
    frecuencia, load average, **uptime y temperatura**) y memoria (RAM, swap,
    caché) arriba, con mini-paneles de **Red** (tasas + sparklines), **Disco**
    (uso por filesystem + E/S), **GPU** (uso/VRAM/temperatura) y **Top
