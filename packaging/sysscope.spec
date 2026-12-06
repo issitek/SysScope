@@ -1,0 +1,55 @@
+# Spec RPM de SysScope (Etapa 8).
+#
+# Construcción: `make rpm` — compila (vía `make build`/`make dist`) y
+# rpmbuild re-empaqueta el tarball de distribución en packaging/rpm/RPMS/.
+# El RPM es un paquete de binario: rpmbuild NO recompila (el tarball no
+# lleva fuentes), por eso no hay sección %build ni BuildRequires.
+#
+# Mantener `Version` en sync con [workspace.package] de Cargo.toml en cada
+# release (mismo commit que sube la versión del workspace).
+
+Name:           sysscope
+Version:        0.8.0
+Release:        1%{?dist}
+Summary:        Monitor avanzado de infraestructura Linux desde la terminal
+License:        MIT
+
+# El binario release ya viene stripped (perfil strip=true de cargo): no hay
+# debuginfo que extraer y find-debuginfo dejaría listas vacías.
+%global debug_package %{nil}
+
+Source0:        %{name}-%{version}-%{_target_cpu}.tar.gz
+
+# Sin dependencias de sistema: SQLite va empaquetado (rusqlite "bundled") y
+# NVML se carga dinámicamente en tiempo de ejecución.
+
+%description
+SysScope reúne en una sola herramienta TUI el estado de CPU, memoria,
+procesos, almacenamiento, red, GPU y cargas de IA, con un dashboard oscuro
+de seis pantallas: motor de alertas por umbrales con histéresis, historial
+persistente en SQLite y una interfaz de solo lectura que nunca deja la
+terminal en un estado roto.
+
+%prep
+%setup -q
+
+%install
+# CWD = directorio del tarball desempaquetaado (binario + manual + docs).
+install -Dm755 %{name} %{buildroot}%{_bindir}/%{name}
+install -Dm644 %{name}.1 %{buildroot}%{_mandir}/man1/%{name}.1
+install -Dm644 config.example.toml \
+    %{buildroot}%{_datadir}/doc/%{name}/config.example.toml
+
+%files
+%license LICENSE
+%doc README.md
+%{_bindir}/%{name}
+# Glob: los hooks de rpm comprimen los man pages (sysscope.1.gz).
+%{_mandir}/man1/%{name}.1.*
+%{_datadir}/doc/%{name}/config.example.toml
+
+%changelog
+* Sat Dec 05 2026 SysScope Dev <dev@sysscope.local> - 0.8.0-1
+- Primer empaquetado: binario único, página de manual y config de ejemplo.
+- Motor de alertas con histéresis, historial SQLite con retención
+  configurable y bandera --no-history.

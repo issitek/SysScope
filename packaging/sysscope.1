@@ -1,0 +1,145 @@
+.TH SYSSCOPE 1 "diciembre 2026" "0.8.0" "SysScope Manual"
+.SH NAME
+sysscope \- monitor avanzado de infraestructura Linux desde la terminal
+.SH SYNOPSIS
+.B sysscope
+[\fB\-c\fR \fIRUTA\fR] [\fB\-i\fR \fIMS\fR] [\fB\-\-no\-history\fR] [\fB\-h\fR]
+.br
+.B sysscope \-\-version
+.SH DESCRIPCIÓN
+SysScope reúne en una sola herramienta TUI el estado de
+.BR CPU ", " memoria ", " procesos ", " almacenamiento ", " red ", " GPU " y " cargas de IA
+con un dashboard oscuro de seis pantallas, motor de alertas con histéresis e
+historial persistente en SQLite.
+.PP
+Arquitectura de recolectores asíncronos: la interfaz nunca lee hardware
+directamente; recibe snapshots normalizados en los que cada métrica transporta
+su estado de disponibilidad (\fBAvailable\fR, \fBUnsupported\fR,
+\fBPermissionDenied\fR, \fBTemporarilyUnavailable\fR, \fBError\fR), de modo que
+el dashboard jamás muestra un «0» engañoso para una métrica que el hardware no
+expone.
+.PP
+Es una herramienta de solo lectura: no controla procesos, ni ventiladores, ni
+GPU, ni abre servidores de red. Lee
+.IR /proc ", " /sys
+y usa NVML de forma diferida (solo si hay hardware NVIDIA presente).
+.SH OPCIONES
+.TP
+.BR \-c ", " \-\-config " " \fIRUTA\fR
+Archivo de configuración TOML. Por defecto
+.IR ~/.config/sysscope/config.toml
+(se crea con los valores por defecto en el primer arranque).
+.TP
+.BR \-i ", " \-\-interval " " \fIMS\fR
+Intervalo de refresco del dashboard en milisegundos (mínimo 50). Sobrescribe
+\[la]configuración.
+.TP
+.B \-\-no\-history
+Desactiva el historial persistente para esta ejecución: ni la escritura de
+muestras ni las lecturas de tendencias. El panel de tendencias lo informa
+honestamente.
+.TP
+.BR \-h ", " \-\-help
+Muestra la ayuda y termina.
+.TP
+.B \-\-version
+Muestra la versión y termina.
+.SH TECLADO
+.TP
+.BR 1 – 6 " / " F1 – F6
+Cambiar de pantalla (Overview, Processes, Storage, GPU & AI, Network, Alerts & History).
+.TP
+.BR Tab " / " Shift+Tab
+Mover el foco entre los paneles de la pantalla actual.
+.TP
+.BR q " / " Q " / " Ctrl+C
+Salir. La terminal se restaura de forma garantizada, incluso ante un pánico.
+.SS Pantalla Processes
+.TP
+.B s
+Cambiar el criterio de orden (CPU → RAM → IO → PID → NAME).
+.TP
+.B r
+Invertir el sentido (descendente / ascendente).
+.TP
+.BR / " · " Enter " · " Esc
+Buscar: el filtro se aplica en vivo sobre nombre, usuario, PID o cmdline;
+Enter acepta, Esc limpia.
+.TP
+.BR ↑ " " ↓ " " RePág " " AvPág " " Inicio " " Fin
+Navegar por la lista.
+.SS Pantalla Storage
+.TP
+.B a
+Analizar el directorio configurado (\fB[storage] analyze_dir\fR): totales,
+recuentos y mayores archivos (escaneo acotado a 50 000 entradas).
+.SS Pantalla Network
+.TP
+.BR / " · " Enter " · " Esc
+Buscar sobre direcciones, estado, usuario, proto o UID (búfer compartido con
+Processes).
+.TP
+.BR ↑ " " ↓ " " RePág " " AvPág " " Inicio " " Fin
+Navegar por las conexiones.
+.SH CONFIGURACIÓN
+Todas las claves son opcionales; las ausentes usan los valores por defecto y
+las desconocidas se toleran. Secciones principales de
+.IR config.toml :
+.TP
+.B [general]
+\fBupdate_interval_ms\fR (1000): refresco del dashboard.
+.TP
+.B [collectors.*]
+Por familia (cpu, memory, processes, storage, network, gpu):
+\fBenabled\fR e \fBinterval_ms\fR. El almacenamiento muestrea más lento por
+defecto (15 000 ms); la GPU usa NVML/sysfs (barato, 1000 ms).
+.TP
+.B [storage]
+\fBanalyze_dir\fR ("~"): directorio del analizador bajo demanda (tecla
+\fIa\fR).
+.TP
+.B [alerts]
+Motor de umbrales con histéresis: \fBenabled\fR, \fBhysteresis\fR (banda en
+puntos porcentuales o °C) y pares \fIwarning\fR/\fIcritical\fR por métrica
+(\fBcpu_\fR, \fBmemory_\fR, \fBswap_\fR, \fBdisk_\fR, \fBgpu_temp_\fR,
+\fBgpu_vram_\fR). Una alerta se dispara al cruzar el umbral y solo se resuelve
+cuando el valor cae por debajo del umbral menos la banda.
+.TP
+.B [history]
+Historial SQLite: \fBenabled\fR, \fBsample_interval_ms\fR (5000) y
+\fBretention_days\fR (7).
+.TP
+.B [ui]
+\fBtheme\fR ("dark").
+.TP
+.B [logging]
+\fBlevel\fR ("info"); \fBENVIRONMENT\fR tiene prioridad.
+.SH FILES
+.TP
+.I ~/.config/sysscope/config.toml
+Configuración (creada en el primer arranque).
+.TP
+.I ~/.local/state/sysscope/
+Logs con rotación diaria.
+.TP
+.I ~/.local/share/sysscope/history.db
+Historial persistente (SQLite en modo WAL).
+.SH ENVIRONMENT
+.TP
+.B RUST_LOG
+Filtro de logging (tiene prioridad sobre \fB[logging] level\fR).
+.TP
+.B XDG_CONFIG_HOME ,  XDG_STATE_HOME ,  XDG_DATA_HOME
+Rutas base de configuración, logs e historial.
+.SH EJEMPLOS
+.TP
+Arranque típico (crea la config por defecto):
+.B sysscope
+.TP
+Refresco rápido sin historial:
+.B sysscope \-\-interval 500 \-\-no\-history
+.TP
+Depuración detallada:
+.B RUST_LOG=debug sysscope
+.SH AUTORES
+SysScope contributors. Licencia MIT.

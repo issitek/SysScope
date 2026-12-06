@@ -1,3 +1,8 @@
 /target
 **/*.rs.bk
 *.log
+# Artefactos de empaquetado (Etapa 8)
+/dist
+/packaging/rpm
+# Artefactos de Python (arneses de verificación)
+__pycache__/

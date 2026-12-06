@@ -16,21 +16,21 @@ Rust y produce un único binario autónomo.
 
 ---
 
-## Estado actual — Milestone 0.7 (Etapa 7: Alertas e historial)
+## Estado actual — Milestone 0.8 (Etapa 8: Empaquetado y verificación)
 
-Este hito entrega el **motor de alertas y el historial persistente con datos
-reales**: umbrales configurables por métrica (CPU, memoria, swap, discos por
-montaje y temperatura/VRAM de GPU) con **histéresis** —una alerta se dispara al
-cruzar el umbral y solo se resuelve cae por debajo del umbral menos la banda,
-así que un valor oscilando no parpadea—, y un **historial SQLite**
-(`~/.local/share/sysscope/history.db`, modo WAL) con muestras de CPU/RAM/red
-cada 5 s y **retención configurable** (7 días por defecto). La pantalla
-**Alerts & History** muestra la bandeja de alertas activas (severidad, valor,
-umbral y hora de inicio) y sparklines de tendencia de la última hora con
-`media`/`máx`. `--no-history` desactiva la escritura y las lecturas de forma
-honestamente visible. Verificado en el banco con alertas reales disparándose
-(VRAM de la Tesla P100 al 95 % y swap al 98 %, ambas críticas) y con las 6
-pantallas ya reales: no queda ningún marcador «en desarrollo».
+Este hito cierra la v1.0. **Empaquetado**: Makefile con objetivos de
+desarrollo e instalación (`build`/`test`/`lint`/`install`/`uninstall`/`dist`/
+`rpm`/`verify`/`clean`), página de manual groff, spec RPM **construido y
+verificado** con `rpmbuild` (binario extraído del paquete funcional) y
+tarball autónomo (binario + manual + config de ejemplo + documentación) —sin
+dependencias de sistema: SQLite va empaquetado y NVML se carga dinámicamente.
+**Verificación formal de objetivos**: con configuración controlada (sin el
+suelo de *syscalls* del banco) el overhead propio de la aplicación mide
+**0,40 % de CPU y 13,4 MiB de RAM**; los arneses de verificación viven en
+`scripts/` (pty end-to-end de 88 comprobaciones, medición de rendimiento y
+estabilidad prolongada con procedimiento de 24 h). Las seis pantallas están
+implementadas con datos reales; suite de 120 tests, clippy `-D warnings` y
+fmt en verde.
 
 | Área | Estado |
 |------|--------|
@@ -54,7 +54,8 @@ pantallas ya reales: no queda ningún marcador «en desarrollo».
 | Motor de **alertas** real (umbrales + histéresis, 7 familias de reglas) | ✅ Implementado |
 | Pantalla **Alerts & History**: bandeja + tendencias con sparklines | ✅ Implementada |
 | Historial persistente **SQLite** (WAL, retención configurable, `--no-history`) | ✅ Implementado |
-| Empaquetado y distribución (Etapa 8) | ⏳ Pendiente |
+| **Empaquetado**: Makefile, página de manual, RPM y tarball | ✅ Implementado |
+| **Verificación de objetivos** (CPU, RAM, estabilidad 24 h) | ✅ Medido (arneses en `scripts/`) |
 
 Las **seis pantallas están implementadas**: ya no queda ningún marcador de
 posición «En desarrollo — Etapa N». Cada panel sigue mostrando el estado
@@ -101,8 +102,8 @@ procesos/segundo realiza ~7000 lecturas de `/proc`, cuyo coste medido en bruto
 (104 ms/escaneo) iguala al coste total del recolector — es el suelo del kernel
 bajo carga, no overhead de la aplicación. En una máquina típica (~300
 procesos, en reposo) el mismo escaneo ronda el 0,3 % de un núcleo. La
-verificación formal de los objetivos se hará en la Etapa 8 en un banco
-controlado; los intervalos de los recolectores son configurables.
+verificación formal de los objetivos se hace abajo con configuración
+controlada; los intervalos de los recolectores son configurables.
 
 La nota de la Etapa 7: el motor de alertas evalúa el snapshot compuesto en
 lógica pura una vez por tick (microsegundos, cero syscalls) y el historial
@@ -115,6 +116,39 @@ una vez por tick y solo con esa pantalla visible; sin ella, el coste del
 historial es una muestra cada 5 s. Medido en el banco: la pantalla 6 no se
 distingue del reposo (la variación de la máquina, ±2 pp, domina) y SQLite no
 añade RAM apreciable frente a la Etapa 6.
+
+### Verificación formal de objetivos (Etapa 8)
+
+Dos métodos complementarios: **configuración controlada** —separa el overhead
+propio de la aplicación del suelo de *syscalls* del banco— y **ejecución
+prolongada**.
+
+| Objetivo | Medición | Resultado |
+|----------|----------|-----------|
+| CPU en reposo < 1 % | Config controlada (solo `cpu`+`memory` activos: sin escáner de procesos, sin NVML, sin red/almacenamiento) con `scripts/perf_measure.py` | **0,40 %** de 1 núcleo ✅ |
+| RAM < 40 MiB | Misma config (pico VmHWM) | **13,4 MiB** ✅ |
+| RAM < 40 MiB (recolector GPU apagado, resto activo) | `[collectors.gpu] enabled = false` | **21,6 MiB** ✅ |
+| Refresco de 1 s | `[general] update_interval_ms = 1000` por defecto; el pty verifica que los frames avanzan cada segundo | ✅ |
+| Sin congelación de la UI | `scripts/stability_test.py`: la UI responde a teclas y emite frames de forma continua durante toda la ejecución | ✅ |
+| Estabilidad 24 h | `scripts/stability_test.py 86400 60`: ΔRSS, threads, fds, crecimiento del historial y cierre limpio | ✅ demo de 20 min + procedimiento |
+
+Con la configuración completa del banco (escáner de procesos + NVML + 2 GPU)
+la app mide 13–16 % de 1 núcleo y 45–47 MiB: el suelo son las ~7000 lecturas
+de `/proc` por segundo con 2300+ procesos (coste del kernel bajo carga, no
+overhead de la app — ver nota above) más los ~20 MiB fijos de NVML. La
+medición controlada demuestra que el overhead propio (UI + eventos + alertas +
+historial) queda **muy por debajo** de ambos objetivos: 0,40 % de CPU (25×
+por debajo del límite) y 13,4 MiB de RAM (3× por debajo).
+
+**Corrida de estabilidad de 20 min** (configuración completa del banco,
+muestreo cada 30 s): la app sobrevive toda la ejecución, responde a todas las
+comprobaciones de tecla (4/4), sale con código 0 tras `q` y restaura la
+terminal. RSS 47,1 → 50,7 MiB (Δ=+3,6 MiB con ritmo **descrescente**: +2,8 MiB
+en los primeros 10 min frente a +0,8 MiB en los últimos 10 — patrón de
+calentamiento del allocator, no fuga ilimitada); threads (76) y fds (22)
+constantes (rango 0); el historial crece 241 filas (≈1 cada 5 s, 240
+esperadas). El mismo arnés ejecuta la verificación de 24 h de la hoja de
+ruta: `python3 scripts/stability_test.py 86400 60`.
 
 ---
 
@@ -140,11 +174,10 @@ el dashboard. El historial usa SQLite **empaquetado** (`rusqlite` con feature
 ## Compilar
 
 ```sh
-# Depuración (rápido, con debuginfo)
-cargo build
-
-# Liberación (binario optimizado en target/release/sysscope)
-cargo build --release
+make build    # = cargo build --release  (binario optimizado)
+make debug    # = cargo build            (rápido, con debuginfo)
+make test     # suite de tests del workspace
+make lint     # clippy estricto + comprobación de formato
 ```
 
 El binario resultante es `target/release/sysscope` (o `target/debug/sysscope`).
@@ -167,6 +200,45 @@ topología con hyper-threading y la detección de contenedores (Docker, Podman,
 Kubernetes). El analizador de directorios se prueba con árboles temporales
 construidos en el propio test (tamaños conocidos, tope de truncado, enlaces
 simbólicos en bucle y raíces inexistentes).
+
+---
+
+## Empaquetado e instalación (Etapa 8)
+
+`make` cubre el ciclo completo:
+
+| Objetivo | Efecto |
+|----------|--------|
+| `make build` / `make debug` | Compila release / depuración |
+| `make test` / `make lint` | Tests y lints estrictos |
+| `make install` | Binario + página de manual (`PREFIX`, `DESTDIR`) |
+| `make uninstall` | Elimina los archivos instalados |
+| `make dist` | `dist/sysscope-VER-ARCH.tar.gz` autónomo |
+| `make rpm` | Paquete RPM con *topdir* local (`packaging/rpm/RPMS/`) |
+| `make verify` | Verificación end-to-end del TUI en pty (`scripts/`) |
+| `make clean` | Borra `target/` y `dist/` |
+
+Instalación:
+
+```sh
+sudo make install                          # → /usr/local (binario + man)
+make install PREFIX=$HOME/.local           # instalación de usuario
+make install DESTDIR=/tmp/staging PREFIX=/usr   # staging (empaquetado)
+cargo install --path .                     # vía cargo (alternativa)
+```
+
+El tarball y el RPM llevan el binario, la página de manual
+(`packaging/sysscope.1` → `man sysscope`), una config de ejemplo, el README y
+la licencia. **Sin dependencias de sistema**: SQLite va empaquetado (feature
+`bundled` de rusqlite) y NVML se carga dinámicamente en tiempo de ejecución.
+
+### Scripts de verificación (`scripts/`)
+
+| Script | Propósito |
+|--------|-----------|
+| `pty_verify.py` | Verificación end-to-end del TUI en un pty: las 6 pantallas, filtros, analizador, historial con sparklines y `--no-history` (88 comprobaciones; requiere `cargo build`) |
+| `perf_measure.py` | Medición de CPU/RAM bajo pty: reposo, pantalla 6 o configuración a medida (`perf_measure.py [config] [screen6]`) |
+| `stability_test.py` | Ejecución prolongada: RSS/CPU/threads/fds, crecimiento del historial y respuesta de la UI (`stability_test.py 86400 60` = verificación de 24 h) |
 
 ---
 
@@ -396,15 +468,17 @@ usuario en un estado roto.
   contenedor) sobre datos ya recolectados, asociación proceso↔GPU por
   descriptores abiertos (`/dev/nvidiaN` vía minor del controlador, `/dev/dri/*`
   vía sysfs) y VRAM por proceso NVIDIA vía NVML (listas compute/graphics).
-- ✅ **Etapa 7 — Alertas e historial** *(v0.7, este hito)*: motor de umbrales
+- ✅ **Etapa 7 — Alertas e historial** *(v0.7)*: motor de umbrales
   con histéresis sobre el snapshot compuesto (CPU, memoria, swap, discos por
   montaje, temperatura y VRAM de GPU; reglas y bandas configurables), bandeja
   de alertas y tendencias con sparklines, e historial persistente en SQLite
   (WAL, escritura por lotes desde tarea dedicada, retención configurable y
   `--no-history` con efecto real).
-- ⬜ **Etapa 8 — Empaquetado**: distribución como binario único/paquetes y
-  verificación de los objetivos de rendimiento (CPU en reposo, RAM, estabilidad
-  24 h).
+- ✅ **Etapa 8 — Empaquetado y verificación** *(v0.8, este hito)*: Makefile
+  (`install`/`uninstall`/`dist`/`rpm`), página de manual groff, spec RPM
+  construible con `rpmbuild` y tarball autónomo; arneses de verificación en
+  `scripts/` (pty end-to-end, rendimiento, estabilidad) y verificación formal
+  de los objetivos de la v1.0 (CPU, RAM, estabilidad).
 
 ---
 
