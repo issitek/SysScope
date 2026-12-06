@@ -30,6 +30,8 @@ pub struct Config {
     pub general: GeneralConfig,
     pub collectors: CollectorsConfig,
     pub storage: StorageConfig,
+    pub alerts: AlertsConfig,
+    pub history: HistoryConfig,
     pub ui: UiConfig,
     pub logging: LoggingConfig,
 }
@@ -104,6 +106,76 @@ impl Default for StorageConfig {
     fn default() -> Self {
         Self {
             analyze_dir: "~".to_string(),
+        }
+    }
+}
+
+/// Umbrales del motor de alertas (Etapa 7). Cada métrica tiene un par
+/// warning/critical; la histéresis es la banda (en puntos porcentuales o
+/// grados) por debajo del umbral en la que una alerta activa se mantiene en
+/// lugar, para que un valor oscilando alrededor del umbral no parpadee.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertsConfig {
+    /// Activar o desactivar la evaluación de umbrales.
+    pub enabled: bool,
+    /// Banda de histéresis (puntos porcentuales o °C).
+    pub hysteresis: f64,
+    pub cpu_warning: f64,
+    pub cpu_critical: f64,
+    pub memory_warning: f64,
+    pub memory_critical: f64,
+    pub swap_warning: f64,
+    pub swap_critical: f64,
+    pub disk_warning: f64,
+    pub disk_critical: f64,
+    pub gpu_temp_warning: f64,
+    pub gpu_temp_critical: f64,
+    pub gpu_vram_warning: f64,
+    pub gpu_vram_critical: f64,
+}
+
+impl Default for AlertsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hysteresis: 5.0,
+            cpu_warning: 85.0,
+            cpu_critical: 95.0,
+            memory_warning: 85.0,
+            memory_critical: 95.0,
+            swap_warning: 70.0,
+            swap_critical: 90.0,
+            disk_warning: 85.0,
+            disk_critical: 95.0,
+            gpu_temp_warning: 80.0,
+            gpu_temp_critical: 90.0,
+            gpu_vram_warning: 85.0,
+            gpu_vram_critical: 95.0,
+        }
+    }
+}
+
+/// Historial persistente en SQLite (Etapa 7). La base vive en
+/// `~/.local/share/sysscope/history.db` (o `$XDG_DATA_HOME/sysscope/`);
+/// `--no-history` desactiva la escritura para esta ejecución.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryConfig {
+    /// Activar o desactivar la escritura del historial.
+    pub enabled: bool,
+    /// Intervalo entre muestras del historial, en milisegundos.
+    pub sample_interval_ms: u64,
+    /// Retención de las muestras: se borra lo más antiguo.
+    pub retention_days: u64,
+}
+
+impl Default for HistoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sample_interval_ms: 5_000,
+            retention_days: 7,
         }
     }
 }
@@ -220,6 +292,11 @@ impl Config {
         xdg_dir("XDG_DATA_HOME", ".local/share").join("sysscope")
     }
 
+    /// Ruta de la base de datos del historial persistente (Etapa 7).
+    pub fn history_db_path() -> PathBuf {
+        Self::data_dir().join("history.db")
+    }
+
     fn write_default_config(path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -254,6 +331,12 @@ mod tests {
         assert_eq!(config.general.update_interval_ms, 1000);
         assert_eq!(config.collectors.storage.interval_ms, 15_000);
         assert_eq!(config.storage.analyze_dir, "~");
+        assert!(config.alerts.enabled);
+        assert_eq!(config.alerts.hysteresis, 5.0);
+        assert_eq!(config.alerts.cpu_critical, 95.0);
+        assert!(config.history.enabled);
+        assert_eq!(config.history.sample_interval_ms, 5_000);
+        assert_eq!(config.history.retention_days, 7);
         assert_eq!(config.ui.theme, "dark");
         assert_eq!(config.logging.level, "info");
     }
@@ -269,6 +352,14 @@ mod tests {
         assert_eq!(config.collectors.storage.interval_ms, 15_000);
         assert!(config.collectors.cpu.enabled);
         assert_eq!(config.storage.analyze_dir, "~");
+        // Defaults manuales de la Etapa 7 (misma trampa de recursión: no
+        // pueden venir de parsear `DEFAULT_CONFIG_TOML`).
+        assert!(config.alerts.enabled);
+        assert_eq!(config.alerts.hysteresis, 5.0);
+        assert_eq!(config.alerts.gpu_temp_critical, 90.0);
+        assert!(config.history.enabled);
+        assert_eq!(config.history.sample_interval_ms, 5_000);
+        assert_eq!(config.history.retention_days, 7);
         assert_eq!(config.ui.theme, "dark");
         assert_eq!(config.logging.level, "info");
     }

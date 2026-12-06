@@ -16,19 +16,21 @@ Rust y produce un único binario autónomo.
 
 ---
 
-## Estado actual — Milestone 0.6 (Etapa 6: IA)
+## Estado actual — Milestone 0.7 (Etapa 7: Alertas e historial)
 
-Este hito entrega las **cargas de IA con datos reales**: detección por firma
-de runtimes conocidos (llama.cpp, Ollama, vLLM, PyTorch, TensorRT) sobre
-`comm`/`cmdline` que ya recolecta la pantalla de procesos —lógica pura, cero
-syscalls adicionales—, **asociación proceso↔GPU** por descriptores abiertos
-(`/proc/PID/fd` → `/dev/nvidiaN` y `/dev/dri/*`, escaneo acotado y deduplicado
-fuera del bucle asíncrono) y **VRAM por proceso** NVIDIA vía NVML (listas
-compute/graphics ya dentro del recolector de GPU). Los procesos de IA que viven
-en contenedores se etiquetan con su identificador Docker/Podman. Verificado en
-el banco de pruebas con un `llama-server` real (modelo GGUF dentro de Docker)
-detectado en vivo, con su GPU honestamente «—» al no ser legibles sus fds sin
-privilegios.
+Este hito entrega el **motor de alertas y el historial persistente con datos
+reales**: umbrales configurables por métrica (CPU, memoria, swap, discos por
+montaje y temperatura/VRAM de GPU) con **histéresis** —una alerta se dispara al
+cruzar el umbral y solo se resuelve cae por debajo del umbral menos la banda,
+así que un valor oscilando no parpadea—, y un **historial SQLite**
+(`~/.local/share/sysscope/history.db`, modo WAL) con muestras de CPU/RAM/red
+cada 5 s y **retención configurable** (7 días por defecto). La pantalla
+**Alerts & History** muestra la bandeja de alertas activas (severidad, valor,
+umbral y hora de inicio) y sparklines de tendencia de la última hora con
+`media`/`máx`. `--no-history` desactiva la escritura y las lecturas de forma
+honestamente visible. Verificado en el banco con alertas reales disparándose
+(VRAM de la Tesla P100 al 95 % y swap al 98 %, ambas críticas) y con las 6
+pantallas ya reales: no queda ningún marcador «en desarrollo».
 
 | Área | Estado |
 |------|--------|
@@ -49,14 +51,16 @@ privilegios.
 | Detección de **cargas de IA** real (runtimes + asociación proceso↔GPU + VRAM por proceso) | ✅ Datos reales |
 | Dashboard de 6 pantallas con navegación y foco | ✅ Implementado |
 | Ciclo de vida de terminal a prueba de fallos | ✅ Implementado |
-| Alertas + historial SQLite (Etapa 7) | ⏳ Placeholder honesto |
+| Motor de **alertas** real (umbrales + histéresis, 7 familias de reglas) | ✅ Implementado |
+| Pantalla **Alerts & History**: bandeja + tendencias con sparklines | ✅ Implementada |
+| Historial persistente **SQLite** (WAL, retención configurable, `--no-history`) | ✅ Implementado |
 | Empaquetado y distribución (Etapa 8) | ⏳ Pendiente |
 
-Las pantallas aún no conectadas muestran un marcador de posición que indica su
-etapa de implementación («En desarrollo — Etapa N»), en lugar de inventar
-métricas.
+Las **seis pantallas están implementadas**: ya no queda ningún marcador de
+posición «En desarrollo — Etapa N». Cada panel sigue mostrando el estado
+honesto de su métrica (por ejemplo, «Historial desactivado» con `--no-history`).
 
-### Rendimiento medido (banco de pruebas de la Etapa 6)
+### Rendimiento medido (banco de pruebas de la Etapa 7)
 
 Máquina Fedora 44, Xeon E5-2699 v3 (72 hilos), **2300+ procesos activos**, load
 average variable y **dos GPU reales** (Tesla P100 vía NVML con driver 580 +
@@ -65,9 +69,11 @@ objetivo:
 
 | Métrica | Valor | Objetivo v1.0 |
 |---------|-------|---------------|
-| RAM pico (VmHWM), GPU activa | 43.3 MiB | < 40 MiB (ver nota NVML) |
-| RAM pico, `[collectors.gpu] enabled = false` | 21.5 MiB | < 40 MiB ✅ |
-| CPU en reposo (release) | ~12–13 % de 1 núcleo | < 1 % (ver nota) |
+| RAM pico (VmHWM), GPU activa, Overview | 45.3 MiB | < 40 MiB (ver nota NVML) |
+| RAM pico, `[collectors.gpu] enabled = false` | 21.6 MiB | < 40 MiB ✅ |
+| RAM pico, con la pantalla 6 visible | 45.2 MiB | < 40 MiB (ver nota) |
+| CPU en reposo (release, Overview) | ~13–16 % de 1 núcleo | < 1 % (ver nota) |
+| CPU con la pantalla 6 visible (tendencias) | ~13–16 % de 1 núcleo | < 1 % (ver nota) |
 
 La nota NVML: `Nvml::init()` mapea `libnvidia-ml`/`libcuda` y reserva su
 contexto interno —≈20 MiB de RSS medidos con driver 580, coste fijo de la
@@ -98,6 +104,18 @@ procesos, en reposo) el mismo escaneo ronda el 0,3 % de un núcleo. La
 verificación formal de los objetivos se hará en la Etapa 8 en un banco
 controlado; los intervalos de los recolectores son configurables.
 
+La nota de la Etapa 7: el motor de alertas evalúa el snapshot compuesto en
+lógica pura una vez por tick (microsegundos, cero syscalls) y el historial
+graba **una transacción cada 5 s** con 1–2 filas desde la tarea escritora
+dedicada (nunca desde el bucle de la UI; su espera siempre bloquea en el canal
+o en el plazo —sin quemar CPU—). Las tendencias de la pantalla 6 son una
+consulta acotada (ventana de 1 h + tope de 2000 filas) en una conexión de
+**solo lectura** —WAL permite leer mientras se escribe— lanzada como máximo
+una vez por tick y solo con esa pantalla visible; sin ella, el coste del
+historial es una muestra cada 5 s. Medido en el banco: la pantalla 6 no se
+distingue del reposo (la variación de la máquina, ±2 pp, domina) y SQLite no
+añade RAM apreciable frente a la Etapa 6.
+
 ---
 
 ## Requisitos
@@ -114,7 +132,8 @@ tiempo de ejecución —sin drivers NVIDIA el binario funciona con normalidad—
 DRM sysfs. La detección de cargas de IA no añade dependencias: firmas sobre
 datos ya recolectados más `/proc/PID/fd` y sysfs. Los montajes de red (CIFS/NFS)
 se excluyen a propósito: un `statvfs` colgado en un servidor caído congelaría
-el dashboard. SQLite llegará en la Etapa 7.
+el dashboard. El historial usa SQLite **empaquetado** (`rusqlite` con feature
+`bundled`): el binario es autónomo, sin ninguna biblioteca del sistema.
 
 ---
 
@@ -134,7 +153,7 @@ El binario resultante es `target/release/sysscope` (o `target/debug/sysscope`).
 
 ```sh
 cargo build --workspace     # compila todas las crates del workspace
-cargo test  --workspace     # 99 tests: parsers de /proc + red + procesos + almacenamiento + GPU + IA + analizador + config + UI
+cargo test  --workspace     # 120 tests: parsers de /proc + red + procesos + almacenamiento + GPU + IA + analizador + alertas + historial SQLite + config + UI
 cargo clippy --workspace --all-targets -- -D warnings   # lint estricto
 cargo fmt --all             # formato
 ```
@@ -160,7 +179,7 @@ sysscope
 # Con opciones
 sysscope --config /ruta/mi/config.toml   # archivo de configuración explícito
 sysscope --interval 500                  # refresco cada 500 ms (sobrescribe config)
-sysscope --no-history                    # desactiva el historial (reservado, Etapa 7)
+sysscope --no-history                    # desactiva el historial (escritura y tendencias)
 sysscope --help                          # ayuda
 sysscope --version                       # versión
 ```
@@ -225,7 +244,12 @@ fijo por relevancia: establecidas → escuchando → resto de TCP → UDP.
    kernel con direcciones decodificadas, estado, usuario y filtro vivo. La
    fontanería de contenedores (veth, br-*, docker*) se filtra; las direcciones
    IP por interfaz llegarán en una etapa posterior. *Datos reales en 0.4.*
-6. **Alerts & History** — bandeja de alertas, tendencias e historial. *(Etapa 7)*
+6. **Alerts & History** — bandeja de alertas activas del motor de umbrales
+   con histéresis (severidad con color, valor, umbral cruzado y hora de
+   inicio; reglas por métrica: CPU, memoria, swap, disco por montaje,
+   temperatura y VRAM de GPU) + panel **Tendencias** con sparklines de CPU,
+   RAM y red (RX/TX) leídas del historial SQLite, ventana de 1 h con
+   `media`/`máx`. *Datos reales en 0.7.*
 
 ---
 
@@ -239,7 +263,7 @@ ausentes usan los defaults, y las claves desconocidas se toleran.
 |-----------|------------------|--------------|
 | Configuración | `~/.config/sysscope/config.toml` | `XDG_CONFIG_HOME` |
 | Logs (rotación diaria) | `~/.local/state/sysscope/` | `XDG_STATE_HOME` |
-| Historial (Etapa 7) | `~/.local/share/sysscope/history.db` | `XDG_DATA_HOME` |
+| Historial SQLite (WAL) | `~/.local/share/sysscope/history.db` | `XDG_DATA_HOME` |
 
 Ejemplo de `config.toml`:
 
@@ -265,6 +289,27 @@ interval_ms = 1000               # NVML/sysfs son baratos; VRAM y temperatura al
 
 [storage]
 analyze_dir = "~"                # directorio del analizador (tecla 'a' en Storage)
+
+[alerts]
+enabled = true                   # motor de umbrales (pantalla Alerts & History)
+hysteresis = 5.0                 # banda de histéresis (puntos porcentuales o °C)
+cpu_warning = 85.0
+cpu_critical = 95.0
+memory_warning = 85.0
+memory_critical = 95.0
+swap_warning = 70.0
+swap_critical = 90.0
+disk_warning = 85.0              # por punto de montaje
+disk_critical = 95.0
+gpu_temp_warning = 80.0          # °C, por dispositivo
+gpu_temp_critical = 90.0
+gpu_vram_warning = 85.0          # % de VRAM usada, por dispositivo
+gpu_vram_critical = 95.0
+
+[history]
+enabled = true                   # historial SQLite (~/.local/share/sysscope/history.db)
+sample_interval_ms = 5000        # una muestra cada 5 s
+retention_days = 7               # se borra lo más antiguo que 7 días
 
 [ui]
 theme = "dark"
@@ -296,7 +341,9 @@ sysscope/
     ├── sysscope-ui/           # dashboard Ratatui: pantallas, componentes, temas
     ├── sysscope-ai/           # detección de cargas de IA: runtimes por firma
     │                          #   + asociación proceso↔GPU por /proc/PID/fd
-    └── sysscope-analytics/    # alertas y tendencias (esqueleto, Etapa 7)
+    └── sysscope-analytics/    # motor de umbrales con histéresis + historial
+                               #   persistente SQLite (escritor por lotes,
+                               #   retención, consultas de tendencias)
 ```
 
 **Flujo de datos:** cada familia de recolector corre en su propia tarea
@@ -309,7 +356,11 @@ componer el snapshot en cada tick no copie miles de entradas. Las cargas de IA
 se **derivan en el bucle principal** con lógica pura sobre ese listado
 (cero syscalls) y su asociación proceso↔GPU se escanea en `spawn_blocking`
 —un escaneo a la vez, deduplicado por conjunto de PIDs—, con el mismo
-patrón de resultados asíncronos que el analizador de directorios.
+patrón de resultados asíncronos que el analizador de directorios. El motor de
+alertas se evalúa igual, en lógica pura, una vez por tick; el historial se
+escribe desde una **tarea dedicada** (transacciones cada 5 s, retención en
+cada vuelco) y sus tendencias se leen con consultas acotadas en solo lectura
+(vía `spawn_blocking`, solo con la pantalla de alertas visible).
 
 **Ciclo de vida de la terminal:** se activa el modo crudo y la pantalla
 alternativa al iniciar, y se restauran de forma garantizada al salir —incluido
@@ -340,13 +391,17 @@ usuario en un estado roto.
   dedicada, utilización, temperatura y consumo desde hwmon), con nombres
   comerciales desde `pci.ids` (parseo en *streaming*, filtrado a fabricantes de
   GPU) y fila de respaldo para NVIDIA sin NVML.
-- ✅ **Etapa 6 — IA** *(v0.6, este hito)*: detección de runtimes por firma
+- ✅ **Etapa 6 — IA** *(v0.6)*: detección de runtimes por firma
   (llama.cpp, Ollama, vLLM, PyTorch, TensorRT; Docker/Podman como etiqueta de
   contenedor) sobre datos ya recolectados, asociación proceso↔GPU por
   descriptores abiertos (`/dev/nvidiaN` vía minor del controlador, `/dev/dri/*`
   vía sysfs) y VRAM por proceso NVIDIA vía NVML (listas compute/graphics).
-- ⬜ **Etapa 7 — Alertas e historial**: motor de analítica (umbrales, histéresis)
-  e historial persistente en SQLite con retención configurable.
+- ✅ **Etapa 7 — Alertas e historial** *(v0.7, este hito)*: motor de umbrales
+  con histéresis sobre el snapshot compuesto (CPU, memoria, swap, discos por
+  montaje, temperatura y VRAM de GPU; reglas y bandas configurables), bandeja
+  de alertas y tendencias con sparklines, e historial persistente en SQLite
+  (WAL, escritura por lotes desde tarea dedicada, retención configurable y
+  `--no-history` con efecto real).
 - ⬜ **Etapa 8 — Empaquetado**: distribución como binario único/paquetes y
   verificación de los objetivos de rendimiento (CPU en reposo, RAM, estabilidad
   24 h).

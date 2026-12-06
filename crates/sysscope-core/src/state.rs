@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::events::DataUpdate;
 use crate::models::{
-    AiGpuLink, AiSnapshot, CpuSnapshot, DirectoryAnalysis, DiskSnapshot, GpuSnapshot,
-    MemorySnapshot, MetricStatus, NetworkSnapshot, ProcessSnapshot, SystemSnapshot,
+    AiGpuLink, AiSnapshot, Alert, CpuSnapshot, DirectoryAnalysis, DiskSnapshot, GpuSnapshot,
+    MemorySnapshot, MetricStatus, NetworkSnapshot, ProcessSnapshot, SystemSnapshot, TrendSnapshot,
 };
 
 /// Las seis pantallas principales de SysScope.
@@ -92,6 +92,11 @@ pub struct SharedState {
     /// Últimos enlaces proceso↔GPU escaneados (Etapa 6); se re-aplican a las
     /// cargas en cada refresco de la lista de procesos.
     pub ai_links: Vec<AiGpuLink>,
+    /// Alertas activas del motor de analítica (Etapa 7), evaluadas en el bucle
+    /// principal sobre el snapshot compuesto.
+    pub alerts: Vec<Alert>,
+    /// Tendencias del historial persistente (Etapa 7), leídas de SQLite.
+    pub trends: Option<TrendSnapshot>,
     /// Último análisis de directorios bajo demanda (Etapa 3), si hubo uno.
     pub analysis: Option<DirectoryAnalysis>,
 }
@@ -108,6 +113,7 @@ impl SharedState {
             DataUpdate::Gpus(s) => self.gpus = Some(s),
             DataUpdate::Analysis(s) => self.analysis = Some(s),
             DataUpdate::AiLinks(links) => self.ai_links = links,
+            DataUpdate::Trends(s) => self.trends = Some(s),
         }
     }
 
@@ -147,7 +153,10 @@ impl SharedState {
                     MetricStatus::TemporarilyUnavailable,
                 ))
             }),
-            alerts: Vec::new(),
+            alerts: self.alerts.clone(),
+            trends: self.trends.clone().unwrap_or_else(|| {
+                TrendSnapshot::unavailable(MetricStatus::TemporarilyUnavailable)
+            }),
             analysis: self.analysis.clone(),
         }
     }

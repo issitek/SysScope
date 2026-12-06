@@ -211,6 +211,7 @@ impl App {
             Screen::Storage => 2,
             Screen::Network => 2,
             Screen::GpuAi => 2,
+            Screen::AlertsHistory => 2,
             _ => 1,
         }
     }
@@ -560,6 +561,17 @@ mod tests {
     fn la_pantalla_gpu_tiene_dos_paneles_enfocables() {
         let mut app = App::new("dark");
         app.screen = Screen::GpuAi;
+        assert_eq!(app.panel_count(), 2);
+        app.handle_key(Key::Tab);
+        assert_eq!(app.focused_panel, 1);
+        app.handle_key(Key::Tab);
+        assert_eq!(app.focused_panel, 0);
+    }
+
+    #[test]
+    fn la_pantalla_alertas_tiene_dos_paneles_enfocables() {
+        let mut app = App::new("dark");
+        app.screen = Screen::AlertsHistory;
         assert_eq!(app.panel_count(), 2);
         app.handle_key(Key::Tab);
         assert_eq!(app.focused_panel, 1);

@@ -19,14 +19,15 @@ use crossterm::terminal::{
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
-use sysscope_core::config::{expand_tilde, Config};
+use sysscope_analytics::{fetch_trends, AlertEngine, SampleRow, TREND_WINDOW_MS};
+use sysscope_core::config::{expand_tilde, AlertsConfig, Config};
 use sysscope_core::events::{AppEvent, DataUpdate};
-use sysscope_core::models::{AiSnapshot, MetricStatus, SystemSnapshot};
-use sysscope_core::state::SharedState;
+use sysscope_core::models::{AiSnapshot, Alert, MetricStatus, SystemSnapshot, TrendSnapshot};
+use sysscope_core::state::{Screen, SharedState};
 use sysscope_ui::app::App;
 use sysscope_ui::input::map_key;
 use tokio::sync::mpsc;
-use tracing::{info, warn};
+use tracing::info;
 
 /// Monitor avanzado de infraestructura Linux desde la terminal.
 #[derive(Parser, Debug)]
@@ -44,7 +45,8 @@ struct Cli {
     #[arg(short, long, value_name = "MS")]
     interval: Option<u64>,
 
-    /// Desactiva el historial persistente (reservado para la Etapa 7; aún sin efecto).
+    /// Desactiva el historial persistente para esta ejecución (escritura y
+    /// lectura de tendencias).
     #[arg(long)]
     no_history: bool,
 }
@@ -67,7 +69,9 @@ fn run(cli: Cli) -> Result<()> {
         config.general.update_interval_ms = ms.max(50);
     }
     if cli.no_history {
-        warn!("--no-history: el historial persistente se implementa en la Etapa 7; se ignora por ahora");
+        // La bandera toma efecto en la Etapa 7: se integra en la
+        // configuración para que el resto del bucle solo mire un sitio.
+        config.history.enabled = false;
     }
 
     // 2. Logging (archivo en el directorio de estado + stderr opcional vía RUST_LOG).
@@ -159,12 +163,43 @@ async fn event_loop(
     // `tx` original se mantiene viva en este ámbito: garantiza que `rx` no se
     // cierre mientras el bucle corre (evita un bucle ocupado en `recv`).
 
+    // Historial persistente (Etapa 7): la tarea escritora posee la única
+    // conexión de escritura; el bucle principal le envía muestras por un canal
+    // acotado (best-effort: si se llena, se descarta la muestra). Con el
+    // historial desactivado (`--no-history` o config) no hay escritor ni
+    // lecturas y el panel de tendencias lo muestra honestamente.
+    let history_db_path = Config::history_db_path();
+    let tx_history: Option<mpsc::Sender<SampleRow>> = if config.history.enabled {
+        let (tx_h, rx_h) = mpsc::channel::<SampleRow>(64);
+        sysscope_analytics::writer::spawn_writer(
+            history_db_path.clone(),
+            config.history.retention_days,
+            rx_h,
+        );
+        Some(tx_h)
+    } else {
+        None
+    };
+
     let mut state = SharedState::default();
+    if !config.history.enabled {
+        // Estado honesto desde el primer frame: «historial desactivado»,
+        // no «esperando datos».
+        state.apply(DataUpdate::Trends(TrendSnapshot::unavailable(
+            MetricStatus::Unsupported,
+        )));
+    }
     let mut app = App::new(&config.ui.theme);
     // Escaneo de asociación proceso↔GPU (Etapa 6): un escaneo a la vez y
     // conjunto de PIDs recordado para no repetir el mismo sin cambios.
     let mut ai_scan_busy = false;
     let mut ai_scan_pids: Vec<u32> = Vec::new();
+    // Motor de umbrales (Etapa 7): su estado de histéresis vive entre ticks.
+    let mut alert_engine = AlertEngine::new();
+    // Lectura de tendencias (Etapa 7): a lo sumo una consulta a la vez, solo
+    // con la pantalla de alertas visible.
+    let mut trends_busy = false;
+    let mut last_sample_ms: u64 = 0;
     // Directorio del analizador bajo demanda (tecla `a` en Storage): se resuelve
     // una vez al arrancar. Si la configuración viene vacía, se usa `~`.
     let configured = if config.storage.analyze_dir.trim().is_empty() {
@@ -185,8 +220,33 @@ async fn event_loop(
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                let snapshot = state.build_snapshot();
+                let mut snapshot = state.build_snapshot();
+                // Motor de umbrales (Etapa 7): evaluación pura sobre el
+                // snapshot compuesto. El resultado se guarda en el estado
+                // (los frames posteriores lo heredan) y en este snapshot
+                // (el frame actual ya lo muestra).
+                let alerts = evaluate_alerts(&snapshot, &mut alert_engine, &config.alerts);
+                state.alerts = alerts.clone();
+                snapshot.alerts = alerts;
                 app.push_history(&snapshot);
+                // Muestra del historial (Etapa 7): al ritmo configurado,
+                // best-effort por canal acotado.
+                maybe_record_sample(
+                    &tx_history,
+                    &snapshot,
+                    config.history.sample_interval_ms,
+                    &mut last_sample_ms,
+                );
+                // Tendencias (Etapa 7): solo con la pantalla de alertas
+                // visible y sin consulta en vuelo.
+                maybe_fetch_trends(
+                    app.screen,
+                    &history_db_path,
+                    &tx,
+                    &mut trends_busy,
+                    snapshot.timestamp,
+                    config.history.enabled,
+                );
                 render_once(terminal, &app, &snapshot)?;
             }
             ev = rx.recv() => {
@@ -200,6 +260,10 @@ async fn event_loop(
                         // Lo mismo para el escaneo proceso↔GPU (Etapa 6).
                         if matches!(update, DataUpdate::AiLinks(_)) {
                             ai_scan_busy = false;
+                        }
+                        // Y para la lectura de tendencias (Etapa 7).
+                        if matches!(update, DataUpdate::Trends(_)) {
+                            trends_busy = false;
                         }
                         // `apply` consume el update: las banderas se capturan
                         // antes.
@@ -322,6 +386,99 @@ fn maybe_scan_ai_gpus(
     tokio::task::spawn_blocking(move || {
         let links = sysscope_ai::scan_gpu_links(&pids);
         let _ = tx_scan.blocking_send(AppEvent::Data(DataUpdate::AiLinks(links)));
+    });
+}
+
+/// Evalúa el motor de umbrales (Etapa 7) sobre el snapshot compuesto. Con
+/// `[alerts] enabled = false` no se evalúa nada: bandeja vacía.
+fn evaluate_alerts(
+    snapshot: &SystemSnapshot,
+    engine: &mut AlertEngine,
+    config: &AlertsConfig,
+) -> Vec<Alert> {
+    if !config.enabled {
+        return Vec::new();
+    }
+    engine.evaluate(snapshot, config, snapshot.timestamp)
+}
+
+/// Registra una muestra del historial (Etapa 7), como máximo una cada
+/// `interval_ms`. Best-effort: si el canal está lleno o cerrado, la muestra se
+/// descarta —la UI nunca depende del historial—. Las métricas no disponibles
+/// se guardan como `None` (NULL honesto), nunca como cero.
+fn maybe_record_sample(
+    tx: &Option<mpsc::Sender<SampleRow>>,
+    snapshot: &SystemSnapshot,
+    interval_ms: u64,
+    last: &mut u64,
+) {
+    let Some(tx) = tx else { return };
+    if snapshot.timestamp.saturating_sub(*last) < interval_ms {
+        return;
+    }
+    *last = snapshot.timestamp;
+    let row = SampleRow {
+        ts: snapshot.timestamp,
+        cpu_percent: snapshot
+            .cpu
+            .status
+            .is_available()
+            .then_some(snapshot.cpu.total_usage as f64),
+        mem_percent: (snapshot.memory.status.is_available() && snapshot.memory.total > 0)
+            .then(|| snapshot.memory.usage_percent() as f64),
+        net_rx_bps: net_rate_total(snapshot, true),
+        net_tx_bps: net_rate_total(snapshot, false),
+    };
+    let _ = tx.try_send(row);
+}
+
+/// Bytes/segundo RX (o TX, si `rx` es `false`) sumados entre las interfaces
+/// con dato de tasa. `None` si la red no está disponible o ninguna interface
+/// tiene tasa calculada todavía (primeras muestras).
+fn net_rate_total(snapshot: &SystemSnapshot, rx: bool) -> Option<f64> {
+    if !snapshot.network.status.is_available() {
+        return None;
+    }
+    let mut total = 0.0;
+    let mut any = false;
+    for iface in &snapshot.network.interfaces {
+        let rate = if rx {
+            iface.rx_bytes_per_sec
+        } else {
+            iface.tx_bytes_per_sec
+        };
+        if let Some(r) = rate {
+            total += r;
+            any = true;
+        }
+    }
+    any.then_some(total)
+}
+
+/// Pide la lectura de tendencias (Etapa 7) cuando la pantalla de alertas está
+/// visible: consulta acotada en solo lectura vía `spawn_blocking` (SQLite
+/// fuera del bucle asíncrono; WAL permite leer mientras el escritor graba) y
+/// devuelve `DataUpdate::Trends` con `blocking_send` —si se descartara, el
+/// indicador «ocupado» nunca se liberaría—. Mismo patrón que el analizador y
+/// el escaneo de GPUs.
+fn maybe_fetch_trends(
+    screen: Screen,
+    db_path: &std::path::Path,
+    tx: &mpsc::Sender<AppEvent>,
+    busy: &mut bool,
+    now_ms: u64,
+    history_enabled: bool,
+) {
+    if *busy || !history_enabled || screen != Screen::AlertsHistory {
+        return;
+    }
+    *busy = true;
+    let tx_trends = tx.clone();
+    let path = db_path.to_path_buf();
+    let since = now_ms.saturating_sub(TREND_WINDOW_MS);
+    tokio::task::spawn_blocking(move || {
+        let trends = fetch_trends(&path, since);
+        let _ = tx_trends.blocking_send(AppEvent::Data(DataUpdate::Trends(trends)));
     });
 }
 

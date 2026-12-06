@@ -31,6 +31,33 @@ interval_ms = 15000
 # demanda, acotado y sin seguir enlaces simbólicos). Se expande "~".
 analyze_dir = "~"
 
+[alerts]
+# Motor de umbrales con histéresis (pantalla Alerts & History). Cada métrica
+# tiene un par warning/critical; una alerta activa se mantiene mientras el
+# valor no caiga por debajo del umbral menos `hysteresis` (evita parpadeos).
+enabled = true
+hysteresis = 5.0            # banda de histéresis (puntos porcentuales o °C)
+cpu_warning = 85.0
+cpu_critical = 95.0
+memory_warning = 85.0
+memory_critical = 95.0
+swap_warning = 70.0
+swap_critical = 90.0
+disk_warning = 85.0         # por punto de montaje
+disk_critical = 95.0
+gpu_temp_warning = 80.0     # °C, por dispositivo
+gpu_temp_critical = 90.0
+gpu_vram_warning = 85.0     # % de VRAM usada, por dispositivo
+gpu_vram_critical = 95.0
+
+[history]
+# Historial persistente en SQLite (~/.local/share/sysscope/history.db) con
+# tendencias de CPU, memoria y red. `--no-history` desactiva la escritura
+# para la ejecución actual.
+enabled = true
+sample_interval_ms = 5000   # una muestra cada 5 s
+retention_days = 7          # se borra lo más antiguo que 7 días
+
 [collectors.network]
 enabled = true
 interval_ms = 1000

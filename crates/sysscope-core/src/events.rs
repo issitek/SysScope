@@ -7,7 +7,7 @@
 
 use crate::models::{
     AiGpuLink, CpuSnapshot, DirectoryAnalysis, DiskSnapshot, GpuSnapshot, MemorySnapshot,
-    NetworkSnapshot, ProcessSnapshot,
+    NetworkSnapshot, ProcessSnapshot, TrendSnapshot,
 };
 
 /// Tecla del teclado abstraída de la librería de terminal.
@@ -70,6 +70,8 @@ pub enum DataUpdate {
     /// Asociación proceso↔GPU: descriptores abiertos de las cargas de IA
     /// detectadas (Etapa 6), escaneados fuera del bucle asíncrono.
     AiLinks(Vec<AiGpuLink>),
+    /// Tendencias leídas del historial persistente SQLite (Etapa 7).
+    Trends(TrendSnapshot),
 }
 
 /// Evento de la aplicación consumido por el bucle de eventos principal.

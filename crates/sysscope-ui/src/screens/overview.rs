@@ -194,7 +194,9 @@ fn render_modules(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app:
         ),
         module_line("Red", 4, snapshot.network.status.is_available(), theme),
         module_line("GPU & AI", 6, snapshot.gpus.status.is_available(), theme),
-        module_line("Alertas & Historial", 7, false, theme),
+        // Etapa 7: el módulo está implementado; la pantalla muestra los
+        // estados honestos cuando proceda (historial desactivado, etc.).
+        module_line("Alertas & Historial", 7, true, theme),
     ];
     frame.render_widget(Paragraph::new(lines), inner);
 }

@@ -14,6 +14,7 @@ mod gpu;
 mod memory;
 mod network;
 mod process;
+mod trend;
 
 pub use ai::{AiGpuLink, AiSnapshot, AiWorkload, RuntimeKind};
 pub use alert::{Alert, AlertSeverity, AlertState};
@@ -23,6 +24,7 @@ pub use gpu::{canonical_bdf, extract_bdf, GpuDeviceSnapshot, GpuProcess, GpuSnap
 pub use memory::MemorySnapshot;
 pub use network::{ConnectionInfo, InterfaceSnapshot, IpFamily, NetProto, NetworkSnapshot};
 pub use process::{ProcessInfo, ProcessSnapshot, ProcessSort};
+pub use trend::{TrendPoint, TrendSnapshot};
 
 use std::rc::Rc;
 
@@ -80,6 +82,8 @@ pub struct SystemSnapshot {
     pub ai: AiSnapshot,
     pub processes: Rc<ProcessSnapshot>,
     pub alerts: Vec<Alert>,
+    /// Tendencias del historial persistente (Etapa 7), leídas de SQLite.
+    pub trends: TrendSnapshot,
     /// Último análisis de directorios bajo demanda (Etapa 3), si se lanzó uno.
     pub analysis: Option<DirectoryAnalysis>,
 }
