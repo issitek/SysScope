@@ -1,6 +1,6 @@
 //! Componentes visuales reutilizables y helpers de panel.
 
-pub mod cores_list;
+pub mod cores_grid;
 pub mod graph;
 pub mod placeholder;
 pub mod ring;
@@ -17,7 +17,7 @@ use ratatui::Frame;
 use crate::themes::Theme;
 use sysscope_core::models::{GpuVendor, MetricStatus};
 
-pub use cores_list::draw_cores_list;
+pub use cores_grid::draw_cores_grid;
 pub use graph::{auto_scale, render_series, GraphStyle};
 pub use placeholder::render_placeholder;
 pub use ring::{ring_chars, ring_pattern};

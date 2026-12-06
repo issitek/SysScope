@@ -337,8 +337,8 @@ def main():
         re.search(r"CPU \d+\.\d%", t_overview) is not None,
     )
     check(
-        "núcleos con número y porcentaje (NN: XX%)",
-        re.search(r"\b\d{1,3}: *\d{1,3}%", t_overview) is not None,
+        "núcleos fijos: número + barra (NN█…)",
+        re.search(r"\b\d{1,3}[█░]", t_overview) is not None,
     )
     # --- Overview estilo btop (Milestone 0.9): uptime, temperatura y
     #     mini-paneles Red/Disco/GPU/Top procesos --------------------------
