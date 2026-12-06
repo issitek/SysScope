@@ -238,14 +238,19 @@ fn render_memory(
         return;
     }
 
-    // Escala fija 0–100 % (la barra lleva el valor absoluto encima). El
-    // hueco flexible absorbe el espacio sobrante: el gráfico queda siempre
-    // pegado a su línea base (geometría determinista).
+    // RAM/swap: la etiqueta va ARRIBA y la barra degradada DEBAJO, a todo
+    // lo ancho —sin texto encima de la barra—; el porcentaje se pinta con
+    // el valor suavizado (EMA, clave "mem"), mismo criterio que la sección
+    // de disco. La barra y los bytes reflejan siempre la medición real.
+    // El hueco flexible absorbe el espacio sobrante: el gráfico queda
+    // siempre pegado a su línea base (geometría determinista).
     let graph_h = if inner.height >= 16 { 3 } else { 2 };
     let rows = Layout::vertical([
-        Constraint::Length(1),       // barra de RAM
+        Constraint::Length(1),       // etiqueta RAM: usado / total (%)
+        Constraint::Length(1),       // barra RAM (degradado a todo lo ancho)
         Constraint::Length(1),       // disponible / caché / buffers
-        Constraint::Length(1),       // barra de swap
+        Constraint::Length(1),       // etiqueta swap
+        Constraint::Length(1),       // barra swap (degradado a todo lo ancho)
         Constraint::Min(1),          // hueco (absorbe el sobrante)
         Constraint::Length(graph_h), // historial braille
         Constraint::Length(1),       // línea base
@@ -253,17 +258,30 @@ fn render_memory(
     .split(inner);
 
     let used_pct = mem.usage_percent();
-    draw_usage_bar(
-        frame,
+    let smooth_mem = app.color_value("mem", used_pct);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("RAM ", Style::default().fg(theme.dim)),
+            Span::styled(
+                format!("{} / {}", fmt_bytes(mem.used), fmt_bytes(mem.total)),
+                Style::default().fg(theme.fg),
+            ),
+            Span::styled(
+                format!(" ({:.0}%)", used_pct),
+                Style::default()
+                    .fg(theme.usage_gradient(smooth_mem))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])),
         rows[0],
-        used_pct,
-        format!(
-            "RAM {} / {} ({:.0}%)",
-            fmt_bytes(mem.used),
-            fmt_bytes(mem.total),
-            used_pct
-        ),
-        theme,
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(usage_bar_spans(
+            used_pct,
+            inner.width as usize,
+            theme,
+        ))),
+        rows[1],
     );
 
     let detail = memory_detail(mem, inner.width as usize);
@@ -272,20 +290,45 @@ fn render_memory(
             detail,
             Style::default().fg(theme.dim),
         )])),
-        rows[1],
+        rows[2],
     );
 
-    let swap_label = if mem.swap_total == 0 {
-        "Swap: no configurado".to_string()
+    // Swap: mismo estilo. Su porcentaje va crudo (el swap apenas varía
+    // momento a momento; no tiene clave EMA propia).
+    let swap_pct = mem.swap_percent();
+    let swap_head = if mem.swap_total == 0 {
+        Line::from(Span::styled(
+            "Swap: no configurado",
+            Style::default().fg(theme.dim),
+        ))
     } else {
-        format!(
-            "Swap {} / {} ({:.0}%)",
-            fmt_bytes(mem.swap_used),
-            fmt_bytes(mem.swap_total),
-            mem.swap_percent()
-        )
+        Line::from(vec![
+            Span::styled("Swap ", Style::default().fg(theme.dim)),
+            Span::styled(
+                format!(
+                    "{} / {}",
+                    fmt_bytes(mem.swap_used),
+                    fmt_bytes(mem.swap_total)
+                ),
+                Style::default().fg(theme.fg),
+            ),
+            Span::styled(
+                format!(" ({:.0}%)", swap_pct),
+                Style::default()
+                    .fg(theme.usage_gradient(swap_pct))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])
     };
-    draw_usage_bar(frame, rows[2], mem.swap_percent(), swap_label, theme);
+    frame.render_widget(Paragraph::new(swap_head), rows[3]);
+    frame.render_widget(
+        Paragraph::new(Line::from(usage_bar_spans(
+            swap_pct,
+            inner.width as usize,
+            theme,
+        ))),
+        rows[4],
+    );
 
     if !app.mem_history.is_empty() {
         // Cian de identidad: memoria como serie principal del panel.
@@ -297,9 +340,9 @@ fn render_memory(
             100,
             Style::default().fg(theme.accent),
         );
-        frame.render_widget(Paragraph::new(lines), rows[4]);
+        frame.render_widget(Paragraph::new(lines), rows[6]);
     }
-    render_baseline(frame, rows[5], theme);
+    render_baseline(frame, rows[7], theme);
 }
 
 /// Línea de detalles de memoria adaptada al ancho del panel: completa →
