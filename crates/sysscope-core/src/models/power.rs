@@ -61,6 +61,11 @@ pub struct PowerSnapshot {
     pub rails: Vec<PowerRail>,
     /// Suma de `rails[].watts` en watts.
     pub total_watts: f32,
+    /// `true` si el RAPL existe pero el kernel restringe `energy_uj` a
+    /// root (endurecimiento anticanales): la UI anuncia el motivo del
+    /// N/A de CPU/memoria en vez de dejarlo mudo.
+    #[serde(default)]
+    pub denied: bool,
 }
 
 impl PowerSnapshot {
@@ -70,6 +75,7 @@ impl PowerSnapshot {
             status,
             rails: Vec::new(),
             total_watts: 0.0,
+            denied: false,
         }
     }
 }

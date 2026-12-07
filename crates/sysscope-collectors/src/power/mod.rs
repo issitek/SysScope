@@ -101,6 +101,7 @@ impl PowerCollector {
             status,
             rails,
             total_watts,
+            denied: permission_denied,
         }
     }
 
@@ -367,6 +368,7 @@ mod tests {
         assert_eq!(cpu[0].label(), "CPU-0");
         assert!(cpu[0].watts >= 0.5 && cpu[0].watts <= 50.0);
         assert!(second.total_watts > 12.5);
+        assert!(!second.denied, "sysfs legible: sin denied");
 
         std::fs::remove_dir_all(&base).ok();
     }
@@ -409,6 +411,7 @@ mod tests {
             return;
         }
         assert_eq!(snapshot.status, MetricStatus::PermissionDenied);
+        assert!(snapshot.denied, "el denied debe viajar en el snapshot");
         assert!(snapshot.rails.is_empty());
         assert_eq!(snapshot.total_watts, 0.0);
     }

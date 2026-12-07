@@ -219,6 +219,9 @@ fn merge_power(power: Option<&PowerSnapshot>, gpus: Option<&GpuSnapshot>) -> Pow
         status,
         rails,
         total_watts,
+        // El denied viaja aunque haya raíles de GPU: el panel lo usa para
+        // explicar el N/A de CPU/memoria («requiere root»).
+        denied: power.is_some_and(|p| p.denied),
     }
 }
 
@@ -264,12 +267,30 @@ mod tests {
                 rail(PowerSource::Cpu, 1, 38.5),
             ],
             total_watts: 88.5,
+            denied: false,
         };
         let merged = merge_power(Some(&power), Some(&gpu_with_power(Some(165.3))));
         let labels: Vec<String> = merged.rails.iter().map(|r| r.label()).collect();
         assert_eq!(labels, ["CPU-0", "CPU-1", "GPU-0", "SSD-0"]);
         assert_eq!(merged.total_watts, 45.0 + 38.5 + 165.3 + 5.0);
         assert_eq!(merged.status, MetricStatus::Available);
+        assert!(!merged.denied);
+    }
+
+    #[test]
+    fn el_denied_sobrevive_a_los_railes_de_gpu() {
+        // Escenario real del bench: RAPL restringido a root (sin raíles de
+        // CPU) + GPU con watts → el panel debe poder explicar el N/A.
+        let denied = PowerSnapshot {
+            status: MetricStatus::PermissionDenied,
+            rails: Vec::new(),
+            total_watts: 0.0,
+            denied: true,
+        };
+        let merged = merge_power(Some(&denied), Some(&gpu_with_power(Some(48.0))));
+        assert_eq!(merged.status, MetricStatus::Available);
+        assert!(merged.denied, "el motivo del N/A debe viajar al UI");
+        assert_eq!(merged.total_watts, 48.0);
     }
 
     #[test]

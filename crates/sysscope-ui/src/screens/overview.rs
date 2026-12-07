@@ -700,7 +700,7 @@ fn render_power_mini(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, a
         }
         Line::from(vec![
             Span::styled(format!("{label:<6}"), Style::default().fg(theme.dim)),
-            Span::styled(format!("{value:>8}"), style),
+            Span::styled(format!("{value:>10}"), style),
         ])
     };
 
@@ -717,12 +717,14 @@ fn render_power_mini(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, a
         (PowerSource::Ssd, "SSD"),
     ] {
         if !power.rails.iter().any(|r| r.source == source) {
-            na_lines.push(rail_line(
-                label.to_string(),
-                NA.to_string(),
-                theme.faint,
-                false,
-            ));
+            // RAPL restringido a root: el N/A de CPU/memoria explica el
+            // motivo (con sudo aparecen los raíles reales de cada socket).
+            let value = if power.denied && matches!(source, PowerSource::Cpu | PowerSource::Mem) {
+                format!("{NA} (root)")
+            } else {
+                NA.to_string()
+            };
+            na_lines.push(rail_line(label.to_string(), value, theme.faint, false));
         } else {
             for rail in power.rails.iter().filter(|r| r.source == source) {
                 rail_lines.push(rail_line(

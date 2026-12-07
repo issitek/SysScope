@@ -42,7 +42,7 @@ suavizado EMA opcional del color (`[ui] color_smoothing`, solo afecta al
 color, nunca a los valores). Todo con estado honesto («N/A» gris, nunca ceros
 inventados), variantes `blocks`/`ascii` para terminales sin braille y
 variante **monocroma** con `NO_COLOR` que conserva la jerarquía. Suite de
-**160 tests**, clippy `-D warnings` y fmt en verde; pty **101/101**. Hitos
+**161 tests**, clippy `-D warnings` y fmt en verde; pty **102/102**. Hitos
 previos:
 
 - **0.9 — Overview estilo btop**: panel de CPU enriquecido (uptime y
@@ -105,8 +105,9 @@ honesto de su métrica (por ejemplo, «Historial desactivado» con `--no-history
 - `[collectors.power]` (`enabled`, `interval_ms`): el RAPL deriva los
   watts del delta entre dos muestras, por eso corre cada 1 s.
 - Con `sudo sysscope` aparecen los raíles de CPU en kernels que
-  restringen `energy_uj` a root; sin privilegios y sin ningún otro
-  sensor, el panel anuncia «Permiso denegado para leer los sensores».
+  restringen `energy_uj` a root; sin privilegios, las filas CPU/MEM
+  muestran «N/A (root)» (y si no hay ningún sensor, el panel anuncia
+  «Permiso denegado para leer los sensores»).
 
 ### Identidad visual (Milestone 0.10)
 

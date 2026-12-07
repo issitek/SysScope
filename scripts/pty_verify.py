@@ -344,6 +344,12 @@ def main():
         "panel Consumo (raíles medidos + TOTAL)",
         "Consumo" in t_overview and re.search(r"TOTAL\s+\d", t_overview) is not None,
     )
+    # En el bench `energy_uj` (RAPL) es solo-root, así que el N/A del CPU
+    # explica el motivo. Si se abre la lectura (sudo/udev), actualizar aquí.
+    check(
+        "Consumo: CPU N/A explica «(root)» sin privilegios",
+        re.search(r"CPU\s+N/A \(root\)", t_overview) is not None,
+    )
     # --- Overview estilo btop (Milestone 0.9): uptime, temperatura y
     #     mini-paneles Red/Disco/GPU/Top procesos --------------------------
     check(

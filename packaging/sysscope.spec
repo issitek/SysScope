@@ -56,7 +56,8 @@ install -Dm644 config.example.toml \
   envolvente del contador, `[collectors.power]`), GPU vía NVML o hwmon
   amdgpu, SSD vía hwmon cuando la unidad expone potencia.
 - Honestidad: sin sensor se muestra N/A (nunca ceros inventados); el RAPL
-  `energy_uj` restringido a root se anuncia como permiso denegado.
+  `energy_uj` restringido a root se anuncia como permiso denegado y las
+  filas CPU/MEM llevan «N/A (root)» cuando hay otros sensores medidos.
 
 * Sun Dec 06 2026 SysScope Dev <dev@sysscope.local> - 0.10.0-1
 - Identidad visual profesional «Futuristic Minimal»: paleta de 256 colores
