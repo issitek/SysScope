@@ -251,6 +251,53 @@ el dashboard. El historial usa SQLite **empaquetado** (`rusqlite` con feature
 
 ---
 
+## Instalación
+
+Los binarios precompilados son para **x86_64** y exigen **glibc ≥ 2.35**
+(Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch, openSUSE Tumbleweed…). Se
+construyen dentro de un container `ubuntu:22.04` (`make build-compat`), de
+modo que el artefacto no depende de la distro donde se compila. NVML se
+carga con `dlopen` en tiempo de ejecución: los drivers NVIDIA/AMD del host
+se usan tal cual y, si no hay, la GPU muestra N/A honesto.
+
+### One-liner — descarga el último release
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/issitek/SysScope/master/install.sh | sh
+```
+
+Instala el paquete nativo si la distro tiene gestor (`dpkg`/`rpm`) y, si no,
+copia binario + manual a `/usr/local`. Verifica SHA-256 antes de instalar.
+Para fijar una versión concreta: `curl -fsSL … | SYSSCOPE_VERSION=0.11.0 sh`.
+
+### Paquetes descargados (GitHub Releases)
+
+| Distro | Comando |
+|---|---|
+| Debian / Ubuntu / Mint / Pop!_OS | `sudo dpkg -i sysscope_X.Y.Z_amd64.deb` |
+| Fedora / RHEL / Alma / openSUSE | `sudo dnf install ./sysscope-X.Y.Z-1.x86_64.rpm` |
+
+### Offline — tarball
+
+```sh
+tar xzf sysscope-X.Y.Z-x86_64.tar.gz
+cd sysscope-X.Y.Z
+sudo ./install.sh
+```
+
+El tarball trae binario, manual, config de ejemplo, README, licencia e
+`install.sh`; el instalador lo copia a `/usr/local` (o a `PREFIX=/ruta`).
+
+### Desde el código fuente
+
+```sh
+make build && sudo make install          # sistema (/usr/local)
+make install PREFIX=$HOME/.local         # sólo el usuario
+make all-pkgs                            # tarball + RPM + DEB + instalador
+```
+
+---
+
 ## Compilar
 
 ```sh

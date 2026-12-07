@@ -1,0 +1,25 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: fmt + clippy + tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Formato
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (denegando warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests del workspace
+        run: cargo test --workspace

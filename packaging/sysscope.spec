@@ -1,16 +1,17 @@
 # Spec RPM de SysScope (Etapa 8).
 #
-# Construcción: `make rpm` — compila (vía `make build`/`make dist`) y
-# rpmbuild re-empaqueta el tarball de distribución en packaging/rpm/RPMS/.
-# El RPM es un paquete de binario: rpmbuild NO recompila (el tarball no
-# lleva fuentes), por eso no hay sección %build ni BuildRequires.
+# Construcción: `make rpm` — rpmbuild re-empaqueta el tarball de
+# distribución (binario baseline glibc 2.35 de `make build-compat`, que
+# produce `make dist`). El RPM es un paquete de binario: rpmbuild NO
+# recompila (el tarball no lleva fuentes), por eso no hay sección %build
+# ni BuildRequires.
 #
 # Mantener `Version` en sync con [workspace.package] de Cargo.toml en cada
 # release (mismo commit que sube la versión del workspace).
 
 Name:           sysscope
 Version:        0.11.0
-Release:        1%{?dist}
+Release:        1
 Summary:        Monitor avanzado de infraestructura Linux desde la terminal
 License:        MIT
 
@@ -34,7 +35,7 @@ terminal en un estado roto.
 %setup -q
 
 %install
-# CWD = directorio del tarball desempaquetaado (binario + manual + docs).
+# CWD = directorio del tarball desempaquetado (binario + manual + docs).
 install -Dm755 %{name} %{buildroot}%{_bindir}/%{name}
 install -Dm644 %{name}.1 %{buildroot}%{_mandir}/man1/%{name}.1
 install -Dm644 config.example.toml \
@@ -58,6 +59,10 @@ install -Dm644 config.example.toml \
 - Honestidad: sin sensor se muestra N/A (nunca ceros inventados); el RAPL
   `energy_uj` restringido a root se anuncia como permiso denegado y las
   filas CPU/MEM llevan «N/A (root)» cuando hay otros sensores medidos.
+- Distribución universal: binario baseline glibc 2.35 (build en container
+  ubuntu:22.04), paquete DEB además del RPM, instalador `install.sh`
+  (nativo o fallback a /usr/local, con verificación SHA-256 en modo
+  descarga) y release automatizado en GitHub al etiquetar `v*`.
 
 * Sun Dec 06 2026 SysScope Dev <dev@sysscope.local> - 0.10.0-1
 - Identidad visual profesional «Futuristic Minimal»: paleta de 256 colores
