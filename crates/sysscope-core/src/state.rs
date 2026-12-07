@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::events::DataUpdate;
 use crate::models::{
     AiGpuLink, AiSnapshot, Alert, CpuSnapshot, DirectoryAnalysis, DiskSnapshot, GpuSnapshot,
-    MemorySnapshot, MetricStatus, NetworkSnapshot, ProcessSnapshot, SystemSnapshot, TrendSnapshot,
+    MemorySnapshot, MetricStatus, NetworkSnapshot, PowerRail, PowerSnapshot, PowerSource,
+    ProcessSnapshot, SystemSnapshot, TrendSnapshot,
 };
 
 /// Las seis pantallas principales de SysScope.
@@ -86,6 +87,9 @@ pub struct SharedState {
     pub disks: Option<DiskSnapshot>,
     pub network: Option<NetworkSnapshot>,
     pub gpus: Option<GpuSnapshot>,
+    /// Sensores de consumo eléctrico (CPU/memoria/SSD); las GPUs se componen
+    /// desde `gpus` al ensamblar el snapshot (Milestone 0.11).
+    pub power: Option<PowerSnapshot>,
     /// Cargas de IA detectadas (las compone el bucle principal a partir del
     /// listado de procesos; ver `sysscope-ai`).
     pub ai: Option<AiSnapshot>,
@@ -111,6 +115,7 @@ impl SharedState {
             DataUpdate::Disks(s) => self.disks = Some(s),
             DataUpdate::Network(s) => self.network = Some(s),
             DataUpdate::Gpus(s) => self.gpus = Some(s),
+            DataUpdate::Power(s) => self.power = Some(s),
             DataUpdate::Analysis(s) => self.analysis = Some(s),
             DataUpdate::AiLinks(links) => self.ai_links = links,
             DataUpdate::Trends(s) => self.trends = Some(s),
@@ -144,6 +149,7 @@ impl SharedState {
                 .gpus
                 .clone()
                 .unwrap_or_else(|| GpuSnapshot::unavailable(MetricStatus::TemporarilyUnavailable)),
+            power: merge_power(self.power.as_ref(), self.gpus.as_ref()),
             ai: self
                 .ai
                 .clone()
@@ -159,5 +165,143 @@ impl SharedState {
             }),
             analysis: self.analysis.clone(),
         }
+    }
+}
+
+/// Orden estable de los raíles en la interfaz: CPU → MEM → GPU → SSD.
+fn source_rank(source: PowerSource) -> u8 {
+    match source {
+        PowerSource::Cpu => 0,
+        PowerSource::Mem => 1,
+        PowerSource::Gpu => 2,
+        PowerSource::Ssd => 3,
+    }
+}
+
+/// Compone el snapshot de consumo final: raíles del recolector de potencia
+/// (CPU/memoria por RAPL, SSD por hwmon) + raíles de GPU (que el recolector
+/// de GPU ya mide vía NVML o hwmon amdgpu) + suma total de lo medido.
+///
+/// El estado es honesto: sin ningún raíl, `Unsupported` si el recolector
+/// confirmó que no hay sensores y `TemporarilyUnavailable` si todavía no ha
+/// reportado. El total es la suma de raíles medidos —no del equipo completo—
+/// porque placa, ventiladores y fuente no tienen sensor estándar.
+fn merge_power(power: Option<&PowerSnapshot>, gpus: Option<&GpuSnapshot>) -> PowerSnapshot {
+    let mut rails: Vec<PowerRail> = power.map(|p| p.rails.clone()).unwrap_or_default();
+    if let Some(gpus) = gpus {
+        for (index, device) in gpus.devices.iter().enumerate() {
+            if let Some(watts) = device.power_watts {
+                rails.push(PowerRail {
+                    source: PowerSource::Gpu,
+                    index,
+                    watts,
+                });
+            }
+        }
+    }
+    rails.sort_by(|a, b| {
+        source_rank(a.source)
+            .cmp(&source_rank(b.source))
+            .then(a.index.cmp(&b.index))
+    });
+
+    let total_watts = rails.iter().map(|r| r.watts).sum();
+    let status = if !rails.is_empty() {
+        MetricStatus::Available
+    } else {
+        match power {
+            Some(p) if p.status == MetricStatus::Unsupported => MetricStatus::Unsupported,
+            Some(p) if p.status == MetricStatus::PermissionDenied => MetricStatus::PermissionDenied,
+            _ => MetricStatus::TemporarilyUnavailable,
+        }
+    };
+    PowerSnapshot {
+        status,
+        rails,
+        total_watts,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{GpuDeviceSnapshot, GpuVendor};
+
+    fn rail(source: PowerSource, index: usize, watts: f32) -> PowerRail {
+        PowerRail {
+            source,
+            index,
+            watts,
+        }
+    }
+
+    fn gpu_with_power(power: Option<f32>) -> GpuSnapshot {
+        GpuSnapshot {
+            status: MetricStatus::Available,
+            devices: vec![GpuDeviceSnapshot {
+                id: "0000:01:00.0".to_string(),
+                name: "Test GPU".to_string(),
+                vendor: GpuVendor::Unknown,
+                vram_total: None,
+                vram_used: None,
+                utilization: None,
+                temperature_c: None,
+                power_watts: power,
+                status: MetricStatus::Available,
+                processes: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn mezcla_railes_con_orden_estable_y_total() {
+        // SSD y CPU llegan del recolector de potencia; la GPU se compone.
+        let power = PowerSnapshot {
+            status: MetricStatus::Available,
+            rails: vec![
+                rail(PowerSource::Ssd, 0, 5.0),
+                rail(PowerSource::Cpu, 0, 45.0),
+                rail(PowerSource::Cpu, 1, 38.5),
+            ],
+            total_watts: 88.5,
+        };
+        let merged = merge_power(Some(&power), Some(&gpu_with_power(Some(165.3))));
+        let labels: Vec<String> = merged.rails.iter().map(|r| r.label()).collect();
+        assert_eq!(labels, ["CPU-0", "CPU-1", "GPU-0", "SSD-0"]);
+        assert_eq!(merged.total_watts, 45.0 + 38.5 + 165.3 + 5.0);
+        assert_eq!(merged.status, MetricStatus::Available);
+    }
+
+    #[test]
+    fn gpu_sola_basta_para_hacer_el_snapshot_disponible() {
+        let merged = merge_power(None, Some(&gpu_with_power(Some(7.5))));
+        assert_eq!(merged.rails.len(), 1);
+        assert_eq!(merged.rails[0].label(), "GPU-0");
+        assert_eq!(merged.total_watts, 7.5);
+        assert_eq!(merged.status, MetricStatus::Available);
+    }
+
+    #[test]
+    fn gpu_sin_sensor_de_potencia_no_aporta_railes() {
+        let merged = merge_power(None, Some(&gpu_with_power(None)));
+        assert!(merged.rails.is_empty());
+        assert_eq!(merged.status, MetricStatus::TemporarilyUnavailable);
+    }
+
+    #[test]
+    fn sin_sensores_el_estado_es_honesto() {
+        let unsupported = PowerSnapshot::unavailable(MetricStatus::Unsupported);
+        let merged = merge_power(Some(&unsupported), None);
+        assert_eq!(merged.status, MetricStatus::Unsupported);
+        assert_eq!(merged.total_watts, 0.0);
+
+        // Aún no ha reportado nada: "temporal", no "no soportado".
+        let merged = merge_power(None, None);
+        assert_eq!(merged.status, MetricStatus::TemporarilyUnavailable);
+
+        // Sensores presentes pero restringidos a root: se propaga el denied.
+        let denied = PowerSnapshot::unavailable(MetricStatus::PermissionDenied);
+        let merged = merge_power(Some(&denied), None);
+        assert_eq!(merged.status, MetricStatus::PermissionDenied);
     }
 }

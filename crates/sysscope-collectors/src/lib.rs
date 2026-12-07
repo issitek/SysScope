@@ -14,6 +14,7 @@ pub mod cpu;
 pub mod gpu;
 pub mod memory;
 pub mod network;
+pub mod power;
 pub mod process;
 pub mod sensors;
 pub mod storage;
@@ -88,6 +89,15 @@ pub fn spawn_collectors(
             config.collectors.gpu.interval_ms,
             tx.clone(),
             move || DataUpdate::Gpus(collector.collect()),
+        ));
+    }
+    if config.collectors.power.enabled {
+        let mut collector = power::PowerCollector::new();
+        handles.push(spawn_family(
+            "power",
+            config.collectors.power.interval_ms,
+            tx.clone(),
+            move || DataUpdate::Power(collector.collect()),
         ));
     }
 

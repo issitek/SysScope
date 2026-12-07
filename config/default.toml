@@ -66,6 +66,13 @@ interval_ms = 1000
 enabled = true
 interval_ms = 1000
 
+[collectors.power]
+# Consumo eléctrico por componente (CPU/memoria vía Intel RAPL, SSD vía
+# hwmon; las GPU las mide el recolector de GPU). El RAPL deriva los watts
+# de la energía acumulada entre dos muestras, por eso corre cada 1 s.
+enabled = true
+interval_ms = 1000
+
 [ui]
 # Tema visual: "dark" (256 colores, identidad Cyber Operations) o "mono"
 # (escalas de grises). La variable de entorno NO_COLOR también fuerza "mono".

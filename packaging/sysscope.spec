@@ -9,7 +9,7 @@
 # release (mismo commit que sube la versión del workspace).
 
 Name:           sysscope
-Version:        0.10.0
+Version:        0.11.0
 Release:        1%{?dist}
 Summary:        Monitor avanzado de infraestructura Linux desde la terminal
 License:        MIT
@@ -49,6 +49,15 @@ install -Dm644 config.example.toml \
 %{_datadir}/doc/%{name}/config.example.toml
 
 %changelog
+* Sun Dec 06 2026 SysScope Dev <dev@sysscope.local> - 0.11.0-1
+- Monitorización de consumo eléctrico (Milestone 0.11): panel «Consumo»
+  en la Overview con raíles medidos por componente y TOTAL de lo medido.
+- Fuentes reales: CPU/memoria vía Intel RAPL (delta de `energy_uj` con
+  envolvente del contador, `[collectors.power]`), GPU vía NVML o hwmon
+  amdgpu, SSD vía hwmon cuando la unidad expone potencia.
+- Honestidad: sin sensor se muestra N/A (nunca ceros inventados); el RAPL
+  `energy_uj` restringido a root se anuncia como permiso denegado.
+
 * Sun Dec 06 2026 SysScope Dev <dev@sysscope.local> - 0.10.0-1
 - Identidad visual profesional «Futuristic Minimal»: paleta de 256 colores
   con interpolación RGB (cian de identidad, violeta reservado a GPU/IA/TX,

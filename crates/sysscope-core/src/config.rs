@@ -60,6 +60,9 @@ pub struct CollectorsConfig {
     pub storage: CollectorTuning,
     pub network: CollectorTuning,
     pub gpu: CollectorTuning,
+    /// Consumo eléctrico (RAPL/hwmon); el RAPL necesita dos muestras para
+    /// derivar watts, por eso su intervalo no debe superar el de refresco.
+    pub power: CollectorTuning,
 }
 
 impl Default for CollectorsConfig {
@@ -74,6 +77,7 @@ impl Default for CollectorsConfig {
             },
             network: CollectorTuning::default(),
             gpu: CollectorTuning::default(),
+            power: CollectorTuning::default(),
         }
     }
 }
@@ -341,6 +345,8 @@ mod tests {
             toml::from_str(DEFAULT_CONFIG_TOML).expect("la config embebida debe ser TOML válido");
         assert_eq!(config.general.update_interval_ms, 1000);
         assert_eq!(config.collectors.storage.interval_ms, 15_000);
+        assert!(config.collectors.power.enabled);
+        assert_eq!(config.collectors.power.interval_ms, 1_000);
         assert_eq!(config.storage.analyze_dir, "~");
         assert!(config.alerts.enabled);
         assert_eq!(config.alerts.hysteresis, 5.0);

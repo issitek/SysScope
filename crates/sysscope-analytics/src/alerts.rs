@@ -287,6 +287,9 @@ mod tests {
                 MetricStatus::TemporarilyUnavailable,
             ),
             gpus: GpuSnapshot::unavailable(MetricStatus::TemporarilyUnavailable),
+            power: sysscope_core::models::PowerSnapshot::unavailable(
+                MetricStatus::TemporarilyUnavailable,
+            ),
             ai: AiSnapshot::unavailable(MetricStatus::TemporarilyUnavailable),
             processes: Rc::new(ProcessSnapshot::unavailable(
                 MetricStatus::TemporarilyUnavailable,

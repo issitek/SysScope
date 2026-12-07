@@ -7,7 +7,7 @@
 
 use crate::models::{
     AiGpuLink, CpuSnapshot, DirectoryAnalysis, DiskSnapshot, GpuSnapshot, MemorySnapshot,
-    NetworkSnapshot, ProcessSnapshot, TrendSnapshot,
+    NetworkSnapshot, PowerSnapshot, ProcessSnapshot, TrendSnapshot,
 };
 
 /// Tecla del teclado abstraída de la librería de terminal.
@@ -65,6 +65,9 @@ pub enum DataUpdate {
     Disks(DiskSnapshot),
     Network(NetworkSnapshot),
     Gpus(GpuSnapshot),
+    /// Consumo eléctrico medido (CPU/memoria/SSD por sensor; las GPUs las
+    /// aporta su propio recolector al ensamblar el snapshot). Milestone 0.11.
+    Power(PowerSnapshot),
     /// Resultado de un análisis de directorios bajo demanda (Etapa 3).
     Analysis(DirectoryAnalysis),
     /// Asociación proceso↔GPU: descriptores abiertos de las cargas de IA

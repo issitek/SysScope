@@ -13,6 +13,7 @@ mod disk;
 mod gpu;
 mod memory;
 mod network;
+mod power;
 mod process;
 mod trend;
 
@@ -23,6 +24,7 @@ pub use disk::{DirectoryAnalysis, DirectoryEntryInfo, DiskSnapshot, FileSystemSn
 pub use gpu::{canonical_bdf, extract_bdf, GpuDeviceSnapshot, GpuProcess, GpuSnapshot, GpuVendor};
 pub use memory::MemorySnapshot;
 pub use network::{ConnectionInfo, InterfaceSnapshot, IpFamily, NetProto, NetworkSnapshot};
+pub use power::{PowerRail, PowerSnapshot, PowerSource};
 pub use process::{ProcessInfo, ProcessSnapshot, ProcessSort};
 pub use trend::{TrendPoint, TrendSnapshot};
 
@@ -77,6 +79,9 @@ pub struct SystemSnapshot {
     pub disks: DiskSnapshot,
     pub network: NetworkSnapshot,
     pub gpus: GpuSnapshot,
+    /// Consumo eléctrico por componente y suma de raíles medidos
+    /// (Milestone 0.11).
+    pub power: PowerSnapshot,
     /// Cargas de IA detectadas (runtimes conocidos + asociación proceso↔GPU,
     /// Etapa 6).
     pub ai: AiSnapshot,

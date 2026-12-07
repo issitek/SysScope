@@ -168,6 +168,16 @@ pub fn fmt_uptime(seconds: u64) -> String {
     }
 }
 
+/// Formatea potencia eléctrica: watts con 1 decimal; a partir de 1000 W
+/// cambia a kilowatts con 2 decimales (`1.23 kW`).
+pub fn fmt_watts(watts: f32) -> String {
+    if watts >= 1000.0 {
+        format!("{:.2} kW", watts / 1000.0)
+    } else {
+        format!("{:.1} W", watts)
+    }
+}
+
 /// Barra de uso con **degradado por celda** (identidad visual SysScope):
 /// cada carácter lleno toma el color de la rampa que le corresponde en la
 /// escala (verde → esmeralda → amarillo → ámbar → rojo), de modo que el
@@ -232,6 +242,14 @@ mod tests {
         assert_eq!(gpu_vendor_label(GpuVendor::Amd), "AMD");
         assert_eq!(gpu_vendor_label(GpuVendor::Intel), "Intel");
         assert_eq!(gpu_vendor_label(GpuVendor::Unknown), "N/A");
+    }
+
+    #[test]
+    fn fmt_watts_cambia_a_kilowatts() {
+        assert_eq!(fmt_watts(45.25), "45.2 W"); // redondeo par (round-half-to-even)
+        assert_eq!(fmt_watts(165.0), "165.0 W");
+        assert_eq!(fmt_watts(1234.5), "1.23 kW");
+        assert_eq!(fmt_watts(0.0), "0.0 W");
     }
 
     #[test]

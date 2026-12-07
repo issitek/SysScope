@@ -20,14 +20,14 @@ use ratatui::Frame;
 
 use sysscope_core::models::{
     Alert, AlertSeverity, AlertState, FileSystemSnapshot, GpuDeviceSnapshot, MemorySnapshot,
-    NetworkSnapshot, ProcessInfo, SystemSnapshot,
+    MetricStatus, NetworkSnapshot, PowerSource, ProcessInfo, SystemSnapshot,
 };
 
 use crate::app::App;
 use crate::components::{
     draw_cores_grid, draw_usage_bar, fit, fmt_bytes, fmt_bytes_compact, fmt_rate, fmt_uptime,
-    panel_block, render_baseline, render_series, render_status_message, sparkline_string,
-    usage_bar_spans, NA,
+    fmt_watts, panel_block, render_baseline, render_series, render_status_message,
+    sparkline_string, usage_bar_spans, NA,
 };
 use crate::layout;
 use crate::themes::Theme;
@@ -112,10 +112,11 @@ pub fn render(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &Ap
             let top = layout::split_horizontal(rows[0], &[62, 38]);
             render_cpu(frame, top[0], snapshot, app, app.focused_panel == 0);
             render_memory(frame, top[1], snapshot, app, app.focused_panel == 1);
-            let mid = layout::split_horizontal(rows[1], &[34, 33, 33]);
+            let mid = layout::split_horizontal(rows[1], &[29, 25, 23, 23]);
             render_net_mini(frame, mid[0], snapshot, app);
             render_disk_mini(frame, mid[1], snapshot, app);
             render_gpu_mini(frame, mid[2], snapshot, app);
+            render_power_mini(frame, mid[3], snapshot, app);
             render_top_mini(frame, rows[2], snapshot, app);
         }
         OverviewTier::Medium => {
@@ -123,10 +124,11 @@ pub fn render(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &Ap
             let top = layout::split_horizontal(rows[0], &[62, 38]);
             render_cpu(frame, top[0], snapshot, app, app.focused_panel == 0);
             render_memory(frame, top[1], snapshot, app, app.focused_panel == 1);
-            let mid = layout::split_horizontal(rows[1], &[34, 33, 33]);
+            let mid = layout::split_horizontal(rows[1], &[29, 25, 23, 23]);
             render_net_mini(frame, mid[0], snapshot, app);
             render_disk_mini(frame, mid[1], snapshot, app);
             render_gpu_mini(frame, mid[2], snapshot, app);
+            render_power_mini(frame, mid[3], snapshot, app);
         }
         OverviewTier::Small => {
             let panels = layout::split_vertical(body, &[58, 42]);
@@ -655,6 +657,111 @@ fn gpu_lines(d: &GpuDeviceSnapshot, width: usize, theme: &Theme) -> Vec<Line<'st
         )),
         Line::from(Span::styled(stats, Style::default().fg(stats_color))),
     ]
+}
+
+// ---------------------------------------------------------------------------
+// Mini-panel Consumo (raíles medidos + total; Milestone 0.11)
+// ---------------------------------------------------------------------------
+
+fn render_power_mini(frame: &mut Frame, area: Rect, snapshot: &SystemSnapshot, app: &App) {
+    let theme = &app.theme;
+    let block = panel_block("Consumo", theme, false);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let power = &snapshot.power;
+    if power.rails.is_empty() {
+        // Mensaje honesto: sin raíles no hay watts que mostrar (la primera
+        // muestra RAPL aún no tiene delta: se anuncia, no se inventa).
+        let text = match power.status {
+            MetricStatus::TemporarilyUnavailable => "Midiendo… (primera muestra)",
+            MetricStatus::PermissionDenied => "Permiso denegado para leer los sensores.",
+            _ => "Sin sensores de consumo.",
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                fit(text, inner.width as usize, false),
+                Style::default().fg(theme.dim),
+            ))),
+            inner,
+        );
+        return;
+    }
+
+    let height = inner.height as usize;
+    if height == 0 {
+        return;
+    }
+
+    let rail_line = |label: String, value: String, color: Color, bold: bool| {
+        let mut style = Style::default().fg(color);
+        if bold {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        Line::from(vec![
+            Span::styled(format!("{label:<6}"), Style::default().fg(theme.dim)),
+            Span::styled(format!("{value:>8}"), style),
+        ])
+    };
+
+    // Filas unificadas en orden de rango estable (CPU → MEM → GPU → SSD):
+    // cada fuente con sensor aporta sus raíles medidos; cada fuente sin
+    // sensor (o con permiso denegado) aporta su fila N/A honesta —la
+    // ausencia se anuncia, no se calla—.
+    let mut rail_lines: Vec<Line> = Vec::with_capacity(power.rails.len());
+    let mut na_lines: Vec<Line> = Vec::new();
+    for (source, label) in [
+        (PowerSource::Cpu, "CPU"),
+        (PowerSource::Mem, "MEM"),
+        (PowerSource::Gpu, "GPU"),
+        (PowerSource::Ssd, "SSD"),
+    ] {
+        if !power.rails.iter().any(|r| r.source == source) {
+            na_lines.push(rail_line(
+                label.to_string(),
+                NA.to_string(),
+                theme.faint,
+                false,
+            ));
+        } else {
+            for rail in power.rails.iter().filter(|r| r.source == source) {
+                rail_lines.push(rail_line(
+                    rail.label(),
+                    fmt_watts(rail.watts),
+                    theme.fg,
+                    false,
+                ));
+            }
+        }
+    }
+    let total_line = rail_line(
+        "TOTAL".to_string(),
+        fmt_watts(power.total_watts),
+        theme.accent,
+        true,
+    );
+
+    // Composición con prioridad: raíles medidos → N/A (solo si hay hueco)
+    // → TOTAL siempre como última línea. Si no cabiera todo, se sacrifican
+    // primero las N/A y después se anuncian raíles omitidos («+R más»).
+    let omitted = power.rails.len().saturating_sub(height.saturating_sub(2));
+    let shown = power.rails.len() - omitted;
+    let mut out: Vec<Line> = Vec::new();
+    if height >= 3 {
+        out.extend(rail_lines[..shown].iter().cloned());
+        if omitted > 0 {
+            out.push(Line::from(Span::styled(
+                format!("+{omitted} más"),
+                Style::default().fg(theme.dim),
+            )));
+        }
+        if omitted == 0 {
+            let na_fit = na_lines.len().min(height.saturating_sub(out.len() + 1));
+            out.extend(na_lines[..na_fit].iter().cloned());
+        }
+    }
+    out.push(total_line);
+    frame.render_widget(Paragraph::new(out), inner);
 }
 
 // ---------------------------------------------------------------------------

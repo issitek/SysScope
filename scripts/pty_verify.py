@@ -340,6 +340,10 @@ def main():
         "núcleos fijos: número + barra (NN█…)",
         re.search(r"\b\d{1,3}[█░]", t_overview) is not None,
     )
+    check(
+        "panel Consumo (raíles medidos + TOTAL)",
+        "Consumo" in t_overview and re.search(r"TOTAL\s+\d", t_overview) is not None,
+    )
     # --- Overview estilo btop (Milestone 0.9): uptime, temperatura y
     #     mini-paneles Red/Disco/GPU/Top procesos --------------------------
     check(

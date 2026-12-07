@@ -16,7 +16,17 @@ Rust y produce un único binario autónomo.
 
 ---
 
-## Estado actual — Milestone 0.10 (identidad visual profesional)
+## Estado actual — Milestone 0.11 (consumo eléctrico)
+
+El milestone 0.11 añade **monitorización de consumo eléctrico**: panel
+**Consumo** en la Overview con los raíles medidos por componente
+(`CPU-0`, `GPU-1`, …) y el **TOTAL** de lo medido en cian negrita. Fuentes
+reales: CPU y memoria por **Intel RAPL** (`/sys/class/powercap`, delta de
+`energy_uj` con envolvente del contador), GPU por **NVML** o **hwmon
+amdgpu**, SSD por **hwmon** cuando la unidad expone potencia. Todo lo que
+no tiene sensor se muestra **N/A** (nunca un 0 inventado): en varios
+kernels el RAPL `energy_uj` está restringido a root (endurecimiento
+anticanales) y sin privilegios el raíl de CPU aparece como N/A honesto.
 
 Tras la v1.0 (0.8) y el rediseño btop de la Overview (0.9), el milestone 0.10
 da al TUI una **identidad visual «Futuristic Minimal / Cyber Operations»**:
@@ -32,7 +42,7 @@ suavizado EMA opcional del color (`[ui] color_smoothing`, solo afecta al
 color, nunca a los valores). Todo con estado honesto («N/A» gris, nunca ceros
 inventados), variantes `blocks`/`ascii` para terminales sin braille y
 variante **monocroma** con `NO_COLOR` que conserva la jerarquía. Suite de
-**148 tests**, clippy `-D warnings` y fmt en verde; pty **99/99**. Hitos
+**160 tests**, clippy `-D warnings` y fmt en verde; pty **101/101**. Hitos
 previos:
 
 - **0.9 — Overview estilo btop**: panel de CPU enriquecido (uptime y
@@ -62,6 +72,7 @@ previos:
 | Recolector de **red** real (`/proc/net/dev` + `/proc/net/{tcp,tcp6,udp,udp6}` + sysfs) | ✅ Datos reales |
 | Pantalla **Network**: interfaces con tráfico + conexiones TCP/UDP | ✅ Implementada |
 | Recolector de **GPU** real (NVML + DRM sysfs + hwmon + `pci.ids`) | ✅ Datos reales |
+| Recolector de **consumo** real (Intel RAPL + hwmon + NVML/amdgpu, N/A honesto sin sensor) | ✅ Datos reales |
 | Pantalla **GPU & AI**: tarjetas por GPU (LED, gráfico de utilización, VRAM) | ✅ Implementada |
 | Detección de **cargas de IA** real (runtimes + asociación proceso↔GPU + VRAM por proceso) | ✅ Datos reales |
 | Dashboard de 6 pantallas con navegación y foco | ✅ Implementado |
@@ -76,6 +87,26 @@ previos:
 Las **seis pantallas están implementadas**: ya no queda ningún marcador de
 posición «En desarrollo — Etapa N». Cada panel sigue mostrando el estado
 honesto de su métrica (por ejemplo, «Historial desactivado» con `--no-history`).
+
+### Consumo eléctrico (Milestone 0.11)
+
+- **Panel «Consumo»** en la Overview (niveles Full y Medium): raíles
+  medidos con número estable (`CPU-0`, `GPU-1`…) y **TOTAL** como última
+  línea en cian negrita. Los componentes sin sensor (CPU sin root,
+  memoria sin dominio `dram`, SSD sin potencia expuesta) se anuncian
+  con **N/A** en su lugar.
+- **Fuentes**: Intel RAPL (`/sys/class/powercap/intel-rapl:*`, delta de
+  `energy_uj` entre muestras con envolvente del contador y techo de
+  cordura), GPU por NVML (`power_usage`) o hwmon amdgpu (`power1_input`),
+  SSD por hwmon (`power1_input`/`power1_average` en µW).
+- **El TOTAL es la suma de raíles medidos** —no del equipo completo—:
+  placa, ventiladores y fuente no tienen sensor estándar, y no se
+  inventan cifras.
+- `[collectors.power]` (`enabled`, `interval_ms`): el RAPL deriva los
+  watts del delta entre dos muestras, por eso corre cada 1 s.
+- Con `sudo sysscope` aparecen los raíles de CPU en kernels que
+  restringen `energy_uj` a root; sin privilegios y sin ningún otro
+  sensor, el panel anuncia «Permiso denegado para leer los sensores».
 
 ### Identidad visual (Milestone 0.10)
 
@@ -346,9 +377,9 @@ fijo por relevancia: establecidas → escuchando → resto de TCP → UDP.
    núcleo —número + barra de uso—,
    frecuencia, load average, **uptime y temperatura**) y memoria (RAM, swap,
    caché) arriba, con mini-paneles de **Red** (tasas + sparklines), **Disco**
-   (uso por filesystem + E/S), **GPU** (uso/VRAM/temperatura) y **Top
-   procesos**; layout adaptativo en tres niveles. *Datos reales en 0.1;
-   rediseño btop en 0.9.*
+   (uso por filesystem + E/S), **GPU** (uso/VRAM/temperatura), **Consumo**
+   (watts medidos por componente + total) y **Top procesos**; layout
+   adaptativo en tres niveles. *Datos reales en 0.1; rediseño btop en 0.9.*
 2. **Processes** — tabla real de procesos: PID, usuario, %CPU (modo Irix:
    100 % = 1 núcleo), RAM, tasas de E/S de disco, estado y cmdline; orden,
    búsqueda y línea de detalle con el contenedor del proceso. *Datos reales en
@@ -412,6 +443,10 @@ interval_ms = 1000               # las tasas de red necesitan muestras cercanas
 enabled = true
 interval_ms = 1000               # NVML/sysfs son baratos; VRAM y temperatura al segundo
 
+[collectors.power]
+enabled = true
+interval_ms = 1000               # el RAPL deriva watts del delta entre muestras
+
 [storage]
 analyze_dir = "~"                # directorio del analizador (tecla 'a' en Storage)
 
@@ -464,6 +499,7 @@ sysscope/
     ├── sysscope-collectors/   # recolectores: /proc + sysinfo (CPU, memoria,
     │                          #   procesos, almacenamiento, red) + GPU (NVML
     │                          #   + DRM sysfs + procesos por dispositivo)
+    │                          #   + consumo (Intel RAPL + hwmon)
     │                          #   + analizador de directorios
     ├── sysscope-ui/           # dashboard Ratatui: pantallas, componentes, temas
     ├── sysscope-ai/           # detección de cargas de IA: runtimes por firma
