@@ -94,7 +94,8 @@ dist:
 # cualquier distro (sysscope-VERSIÓN-1.x86_64.rpm), como pide un release
 # vendor-neutral publicado en GitHub (lo esperan install.sh y el CI).
 rpm: dist
-	@mkdir -p packaging/rpm/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+	@mkdir -p packaging/rpm/BUILD packaging/rpm/BUILDROOT packaging/rpm/RPMS \
+	          packaging/rpm/SOURCES packaging/rpm/SPECS packaging/rpm/SRPMS
 	cp $(TARBALL) packaging/rpm/SOURCES/
 	cp packaging/$(NAME).spec packaging/rpm/SPECS/
 	rpmbuild -bb packaging/rpm/SPECS/$(NAME).spec \
