@@ -38,7 +38,7 @@ jobs:
           cp packaging/rpm/RPMS/x86_64/sysscope-*-1*.rpm dist/
           cd dist
           sha256sum \
-            sysscope-*-*-x86_64.tar.gz \
+            sysscope-*-x86_64.tar.gz \
             sysscope_*_amd64.deb \
             sysscope-*-1*.rpm \
             install.sh > sha256sums.txt
