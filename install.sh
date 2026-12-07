@@ -85,7 +85,13 @@ fallback_install() {
 done_msg() {
     sysscope_bin=$(command -v sysscope 2>/dev/null || echo "$BINDIR/sysscope")
     msg "listo: $sysscope_bin"
-    "$sysscope_bin" --version 2>/dev/null || true
+    if sysscope_ver=$("$sysscope_bin" --version 2>/dev/null); then
+        msg "$sysscope_ver"
+    else
+        msg "ADVERTENCIA: el binario no pudo ejecutarse."
+        msg "SysScope necesita glibc >= 2.35 (Ubuntu 22.04+, Debian 12+, Fedora 36+…"
+        msg "en Alpine/musl: «apk add glibc»; en distros antiguas, actualiza glibc)."
+    fi
     msg "ejecuta: sysscope"
 }
 
